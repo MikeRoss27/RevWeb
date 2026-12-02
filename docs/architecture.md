@@ -81,6 +81,12 @@ for deduplication. CLI scans export their report before dropping the session.
 The TUI exports on `r`. `webrev report` reads a full JSON report and converts or
 filters it while preserving mission metadata.
 
+After a TUI scan, the controller builds a `SessionReport` from stored findings
+and endpoints. It derives a redacted `RelationGraph` on a blocking worker and
+sends it to the Graph tab before the scan-finished event. The graph shares the
+bounded relationship model used by DOT and GraphML, including its truncation
+marker. The tab reads one snapshot per scan.
+
 ## Dynamic analysis (webrev-browser)
 
 `run_dynamic` acquires a browser from a small `BrowserPool`, applies the
@@ -101,9 +107,10 @@ turns a flat endpoint list into "clicking Delete Account calls DELETE
 alongside `EventWebSocketCreated` (bounded to `MAX_WS_FRAMES`, each payload
 truncated to `MAX_WS_PAYLOAD_CHARS`) and emitted as `FindingKind::WebSocketFrame`,
 tagged with direction + socket URL in `provenance.location`.
-The WebSocket capture records these frames without replaying them. Frame replay
-is not implemented; the operator can use the captured exchange in Burp or websocat.
-This capture behavior is separate from the browser interactions and active probes.
+CDP can also supply page provenance for an HTTP subresource or a WebSocket
+with a unique script-to-document association. The page URL is an additional
+`Source::Browser` location on the finding. See
+[browser observation](browser-observation.md) for what the capture records.
 
 ## Active security testing
 

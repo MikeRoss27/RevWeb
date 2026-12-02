@@ -75,11 +75,11 @@ pub(super) fn compile() -> Patterns {
     );
     // Same keyword set as `webrev_core::security::sanitize`'s
     // `credential_values`, so detection and redaction agree on what counts as
-    // an unambiguous credential name. Separator is captured (group 1) so the
-    // caller can restrict matches to plain assignment (`:`/`=`), not `==`,
-    // `===`, `!=`, `!==`.
+    // a credential name. Require a whole name to exclude benign identifiers
+    // such as `themeToken` and `color-token`. Group 1 captures the separator
+    // so callers can restrict matches to plain assignments (`:`/`=`).
     let short_named = compile(
-        r#"(?i)(?:password|passwd|passphrase|pwd|secret|api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|private[_-]?key|session[_-]?id|sessid|sid|bearer|token)["']?\s*(:|==?=?|!==?)\s*["']([^\s"']{1,15})["']"#,
+        r#"(?i)(?:^|[^\w$-])(?:password|passwd|passphrase|pwd|secret|api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|private[_-]?key|session[_-]?id|sessid|sid|bearer|token)["']?\s*(:|==?=?|!==?)\s*["']([^\s"']{1,15})["']"#,
     );
     // Includes backtick so template-literal secrets
     // (`` const k = `sk_live_...`; ``), common in bundled JS, aren't

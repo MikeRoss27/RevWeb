@@ -1,0 +1,10 @@
+{"source":"basic/accept-header.any.js","expected_url_fragment":"inspect-headers.py","rationale":"Fetches a server resource that echoes request headers."}
+{"source":"basic/conditional-get.any.js","expected_url_fragment":"cache.py","rationale":"Fetches a cache resource using a URL assembled before the request."}
+{"source":"basic/header-value-combining.any.js","expected_url_fragment":"xhr/resources/","rationale":"Fetches a raw response fixture selected through an indexed value."}
+{"source":"basic/http-response-code.any.js","expected_url_fragment":"network-partition-key.py","rationale":"Fetches a literal path with a dynamically constructed query and checks the response status."}
+{"source":"basic/response-null-body.any.js","expected_url_fragment":"status.py","rationale":"Fetches URLs built from templates to check responses with no body."}
+{"source":"response/response-consume-empty.any.js","expected_url_fragment":null,"rationale":"Consumes an empty Response constructed locally."}
+{"source":"response/response-init-001.any.js","expected_url_fragment":null,"rationale":"Tests the Response constructor with local arguments."}
+{"source":"response/response-init-002.any.js","expected_url_fragment":null,"rationale":"Tests Response initialization and status from local values."}
+{"source":"response/response-static-error.any.js","expected_url_fragment":null,"rationale":"Uses Response.error() to construct an error response in memory."}
+{"source":"response/response-static-json.any.js","expected_url_fragment":null,"rationale":"Uses Response.json() to construct a response from local values."}

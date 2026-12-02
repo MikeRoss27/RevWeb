@@ -11,10 +11,14 @@ use std::collections::BTreeSet;
 use swc_core::common::input::StringInput;
 use swc_core::common::sync::Lrc;
 use swc_core::common::{BytePos, FileName, SourceMap};
-use swc_core::ecma::ast::{CallExpr, Callee, Expr, Lit, MemberExpr, MemberProp, NewExpr, Str};
+use swc_core::ecma::ast::{
+    BinaryOp, CallExpr, Callee, Expr, Lit, MemberExpr, MemberProp, NewExpr, Str,
+};
 use swc_core::ecma::parser::{EsSyntax, Parser, Syntax};
 use swc_core::ecma::visit::{Visit, VisitWith};
 use webrev_core::{Confidence, Endpoint, Finding, FindingKind, Method, Provenance, Source};
+
+mod aliases;
 
 /// AST-based JavaScript endpoint extractor.
 pub struct JsAstExtractor;
@@ -35,6 +39,7 @@ impl Default for JsAstExtractor {
 /// Collects endpoints while walking the tree.
 #[derive(Default)]
 struct EndpointVisitor {
+    local_routes: aliases::LocalRoutes,
     hits: Vec<(Endpoint, Confidence)>,
     candidate_strings: Vec<String>,
     /// Module specifiers passed to a dynamic `import(...)`. Reported
@@ -61,16 +66,16 @@ fn nth_string_arg(call: &CallExpr, idx: usize) -> Option<String> {
     string_literal_value(&arg.expr)
 }
 
-/// Return a static string or a template literal with interpolations represented
-/// as `{}`. Keeping the marker makes the discovered route useful without
-/// pretending that a runtime value is known.
-fn static_url_arg(call: &CallExpr, idx: usize) -> Option<String> {
+/// Return a literal URL or a route template. Unresolved expressions use `{}`.
+fn url_arg(call: &CallExpr, idx: usize) -> Option<(String, Confidence)> {
     let arg = call.args.get(idx)?;
     if arg.spread.is_some() {
         return None;
     }
     match &*arg.expr {
-        Expr::Lit(Lit::Str(_)) => string_literal_value(&arg.expr),
+        Expr::Lit(Lit::Str(_)) => {
+            string_literal_value(&arg.expr).map(|url| (url, Confidence::High))
+        }
         Expr::Tpl(template) => {
             let mut url = String::new();
             for (index, quasi) in template.quasis.iter().enumerate() {
@@ -85,10 +90,45 @@ fn static_url_arg(call: &CallExpr, idx: usize) -> Option<String> {
             if url.starts_with("{}") && url[2..].starts_with('/') {
                 url.drain(..2);
             }
-            looks_like_endpoint(&url).then_some(url)
+            looks_like_endpoint(&url).then_some((url, Confidence::High))
         }
+        Expr::Bin(_) => concatenated_route(&arg.expr).map(|url| (url, Confidence::Medium)),
         _ => None,
     }
+}
+
+/// Retain the known parts of a path-led concatenation as a route template.
+/// A literal leftmost operand establishes string addition. A dynamic right
+/// operand could contain a grouped expression, so represent it as a whole.
+fn concatenated_route(mut head: &Expr) -> Option<String> {
+    let mut tail = Vec::new();
+    while let Expr::Bin(binary) = head {
+        if binary.op != BinaryOp::Add {
+            return None;
+        }
+        tail.push(binary.right.as_ref());
+        head = &binary.left;
+    }
+
+    let mut route = string_literal_value(head)?;
+    let mut unresolved = false;
+    for expr in tail.into_iter().rev() {
+        if let Some(literal) = string_literal_value(expr) {
+            route.push_str(&literal);
+        } else {
+            unresolved = true;
+            route.push_str("{}");
+        }
+    }
+    let prefix = route.split_once("{}")?.0;
+    let known_path = prefix.starts_with("./")
+        || prefix.starts_with("../")
+        || (prefix.starts_with('/') && !prefix.starts_with("//") && prefix.len() > 1);
+    (unresolved
+        && known_path
+        && !route.contains('\\')
+        && !route.contains(|c: char| c.is_whitespace() || c.is_control()))
+    .then_some(route)
 }
 
 /// Recognize Angular `HttpClient` calls such as `this.http.get(url)` and
@@ -189,9 +229,14 @@ impl Visit for EndpointVisitor {
             Callee::Super(_) | Callee::Import(_) => None,
         };
         if let Some(method) = matched {
-            if let Some(url) = static_url_arg(call, 0) {
+            let route = url_arg(call, 0).or_else(|| {
+                self.local_routes
+                    .get(call)
+                    .map(|url| (url.to_owned(), Confidence::Medium))
+            });
+            if let Some((url, confidence)) = route {
                 self.hits
-                    .push((Endpoint::new(url, method, Source::JsAst), Confidence::High));
+                    .push((Endpoint::new(url, method, Source::JsAst), confidence));
             }
         } else if let Some((method, url)) = xhr_open(call) {
             self.hits
@@ -255,7 +300,10 @@ impl Extractor for JsAstExtractor {
             return Vec::new();
         };
 
-        let mut visitor = EndpointVisitor::default();
+        let mut visitor = EndpointVisitor {
+            local_routes: aliases::LocalRoutes::collect(&module),
+            ..EndpointVisitor::default()
+        };
         module.visit_with(&mut visitor);
 
         let called: BTreeSet<String> = visitor.hits.iter().map(|(ep, _)| ep.url.clone()).collect();
@@ -343,6 +391,81 @@ mod tests {
             }),
             "findings: {found:?}"
         );
+    }
+
+    #[test]
+    fn follows_initialized_local_template_in_fetch_and_its_later_callbacks() {
+        let found = run(r#"async function load(id) {
+                var location = "../items/" + id + ".json";
+                return fetch(location).then(function() { return fetch(location); });
+            }
+            const read = (part) => {
+                const path = "./catalog/" + part;
+                return fetch(path);
+            }"#);
+        let templates: Vec<_> = found
+            .iter()
+            .filter(|finding| finding.kind == FindingKind::Endpoint)
+            .map(|finding| (finding.url.as_deref().unwrap(), finding.confidence))
+            .collect();
+        assert_eq!(
+            templates,
+            [
+                ("../items/{}.json", Confidence::Medium),
+                ("../items/{}.json", Confidence::Medium),
+                ("./catalog/{}", Confidence::Medium),
+            ]
+        );
+    }
+
+    #[test]
+    fn ignores_local_aliases_with_uncertain_bindings_or_initialization() {
+        for js in [
+            r#"function f(id) { var route = "/items/" + id; route = other; fetch(route); }"#,
+            r#"function f(id) { var route = "/items/" + id; [route] = refs; fetch(route); }"#,
+            r#"function f(id) { var route = "/items/" + id; route += other; fetch(route); }"#,
+            r#"function f(id) { var route = "/items/" + id; for (route of refs) fetch(route); }"#,
+            r#"function f(id) { var route = "/items/" + id; ((route) => fetch(route))(external); }"#,
+            r#"function f(id) { var route = "/items/" + id; { const route = other; fetch(route); } }"#,
+            r#"function f(id) { var route = "/items/" + id; } fetch(route);"#,
+            r#"function f(id) { fetch(route); var route = "/items/" + id; }"#,
+            r#"function f(id) { read(); var route = "/items/" + id; function read() { fetch(route); } }"#,
+            r#"function f(id) { var route = "/items/" + id; eval(script); fetch(route); }"#,
+            r#"function f(fetch, id) { var route = "/items/" + id; fetch(route); }"#,
+            r#"window.fetch = custom; function f(id) { var route = "/items/" + id; fetch(route); }"#,
+            r#"globalThis["fetch"] = custom; function f(id) { var route = "/items/" + id; fetch(route); }"#,
+            r#"function f() { const route = "/items/" + "first"; fetch(route); }"#,
+            r#"function f(id) { if (flag) { var route = "/items/" + id; } fetch(route); }"#,
+            r#"function f(id) { var route = "/items/" + id; fetch(...route); }"#,
+        ] {
+            assert!(
+                run(js)
+                    .iter()
+                    .all(|finding| finding.kind != FindingKind::Endpoint),
+                "unexpected endpoint from {js}"
+            );
+        }
+    }
+
+    #[test]
+    fn retains_known_relative_path_and_suffix_in_concatenated_url() {
+        let found = run(r#"fetch("../resources/" + inputs[0] + ".json?q=" + query)"#);
+        assert!(found.iter().any(|finding| {
+            finding.kind == FindingKind::Endpoint
+                && finding.url.as_deref() == Some("../resources/{}.json?q={}")
+                && finding.confidence == Confidence::Medium
+        }));
+    }
+
+    #[test]
+    fn concatenation_requires_a_known_relative_prefix_and_string_addition() {
+        let found = run(r#"fetch(origin + "/rest/items");
+               fetch("//host.test/items/" + id);
+               fetch("/rest/items/" - id);
+               fetch("/" + id);"#);
+        assert!(found
+            .iter()
+            .all(|finding| finding.kind != FindingKind::Endpoint));
     }
 
     #[test]

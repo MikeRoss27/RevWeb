@@ -4,6 +4,20 @@ All notable changes to webrev are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Reliability and
 benchmark history lives in [docs/changelog-reliability.md](docs/changelog-reliability.md).
 
+## [Unreleased]
+
+- Added a TUI Graph tab for completed scans with node filtering, navigation
+  along directed relations, endpoint evidence tiers, and redacted labels.
+- Added a Nuxt application manifest adapter for build IDs and prerendered
+  paths.
+- Added CDP page provenance to browser findings and displayed it in TUI
+  details and the relation graph.
+- Tightened short secret detection to match complete credential property
+  names.
+- Reported relative JavaScript URL concatenations as templates when runtime
+  components are unknown, including templates read through a supported local
+  alias in `fetch`.
+
 ## [0.1.0] - 2026-11-27
 
 First public release. Static, dynamic and active analysis of web applications,

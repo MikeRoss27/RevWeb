@@ -102,13 +102,17 @@ impl SessionReport {
         ) {
             return Ok(self.render_exact(opts));
         }
+        // Graph edges use exact capture identities before masking labels.
+        if matches!(opts.format, ReportFormat::Dot | ReportFormat::GraphMl) {
+            return self.render_unmasked(opts);
+        }
         if opts.redact {
             return self.redacted().render_unmasked(opts);
         }
         self.render_unmasked(opts)
     }
 
-    /// Format dispatch on the report as held; masking is `render`'s job.
+    /// Format dispatch on the report as held, with graph-specific masking.
     fn render_unmasked(&self, opts: RenderOptions) -> Result<String> {
         match opts.format {
             ReportFormat::Text => Ok(self.render_text(opts)),
@@ -476,6 +480,18 @@ mod tests {
                 "GET https://x.test/api/users/{id}",
                 Source::JsRegex,
                 None,
+            ),
+            endpoint(
+                "../resources/{}.json",
+                "GET ../resources/{}.json",
+                Source::JsAst,
+                Some("https://x.test/assets/app.js"),
+            ),
+            endpoint(
+                "/api/search?q={}",
+                "GET /api/search?q={}",
+                Source::JsAst,
+                Some("https://x.test/assets/app.js"),
             ),
             endpoint(
                 "https://cdn.other/lib.js?v=3",

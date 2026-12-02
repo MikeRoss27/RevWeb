@@ -74,6 +74,8 @@ pub enum UiEvent {
     Status(String),
     /// A scan task finished, including forwarding all of its pipeline events.
     ScanFinished(String),
+    /// Relationships derived from the completed session.
+    GraphUpdated(webrev_report::RelationGraph),
     /// The pipeline broadcast overflowed; this many events never reached the UI.
     Lagged(u64),
     /// An export task finished.

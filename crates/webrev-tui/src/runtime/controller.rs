@@ -8,13 +8,13 @@ use std::{
 use tokio::sync::{broadcast, mpsc::UnboundedSender};
 use tokio_util::sync::CancellationToken;
 use webrev_browser::{run_dynamic, BrowserPool, BrowserProfile};
-use webrev_core::{redact_url, Mission, OpsecConfig};
+use webrev_core::{redact_url, Endpoint, Finding, FindingKind, Method, Mission, OpsecConfig};
 use webrev_extract::ExtractorRegistry;
 use webrev_pipeline::{
     stages::{FetchStage, StaticExtractStage, StoreStage},
     PipelineBuilder, PipelineEvent, StageContext,
 };
-use webrev_report::SessionReport;
+use webrev_report::{RenderOptions, SessionReport};
 use webrev_storage::Storage;
 
 const DYNAMIC_DWELL: Duration = Duration::from_secs(8);
@@ -83,6 +83,7 @@ impl Controller {
             }
         });
 
+        let this = self.clone();
         tokio::spawn(async move {
             let message = match builder.run(ctx, Vec::new()).await {
                 Ok(summary) => format!(
@@ -92,13 +93,14 @@ impl Controller {
                 Err(e) => format!("static scan error: {e}"),
             };
             let _ = forwarding.await;
-            let _ = ui_tx.send(UiEvent::ScanFinished(message));
+            this.finish_scan(&ui_tx, message).await;
         });
     }
 
     /// Launch a dynamic scan of each in-scope seed, persisting and surfacing the
     /// findings as they complete.
     pub(super) fn start_dynamic(&self, ui_tx: UnboundedSender<UiEvent>) {
+        let this = self.clone();
         let mission = Arc::clone(&self.mission);
         let opsec = Arc::clone(&self.opsec);
         let storage = Arc::clone(&self.storage);
@@ -110,9 +112,8 @@ impl Controller {
             {
                 Ok(profile) => profile,
                 Err(e) => {
-                    let _ = ui_tx.send(UiEvent::ScanFinished(format!(
-                        "dynamic: profile error: {e}"
-                    )));
+                    this.finish_scan(&ui_tx, format!("dynamic: profile error: {e}"))
+                        .await;
                     return;
                 }
             };
@@ -136,7 +137,8 @@ impl Controller {
                 {
                     Ok(findings) => {
                         for finding in &findings {
-                            let _ = storage.insert_finding(finding).await;
+                            let _ =
+                                record_dynamic_finding(storage.as_ref(), &mission, finding).await;
                             let _ = ui_tx.send(UiEvent::Pipeline(PipelineEvent::Finding(
                                 Box::new(finding.clone()),
                             )));
@@ -151,10 +153,35 @@ impl Controller {
             // Close Chromium over CDP and reap it before the task ends, so the
             // pool drop does not kill it abruptly (warning + CDP ConnectionReset).
             pool.shutdown().await;
-            let _ = ui_tx.send(UiEvent::ScanFinished(format!(
-                "dynamic scan done: {total} findings"
-            )));
+            this.finish_scan(&ui_tx, format!("dynamic scan done: {total} findings"))
+                .await;
         });
+    }
+
+    /// Publish the bounded graph from stored evidence before releasing the UI
+    /// to start another scan.
+    pub(super) async fn finish_scan(&self, ui_tx: &UnboundedSender<UiEvent>, message: String) {
+        let result = async {
+            let report = self.session_report().await?;
+            let graph = tokio::task::spawn_blocking(move || {
+                report.relation_graph(RenderOptions {
+                    redact: true,
+                    ..RenderOptions::default()
+                })
+            })
+            .await?;
+            Ok::<_, anyhow::Error>(graph)
+        }
+        .await;
+
+        let message = match result {
+            Ok(graph) => {
+                let _ = ui_tx.send(UiEvent::GraphUpdated(graph));
+                message
+            }
+            Err(_) => format!("{message}; could not refresh graph"),
+        };
+        let _ = ui_tx.send(UiEvent::ScanFinished(message));
     }
 
     /// Export the report on a background task and report back with
@@ -170,12 +197,20 @@ impl Controller {
         });
     }
 
+    async fn session_report(&self) -> anyhow::Result<SessionReport> {
+        let findings = self.storage.findings_by_session(self.mission.id).await?;
+        let endpoints = self.storage.endpoints_by_session(self.mission.id).await?;
+        Ok(SessionReport::build(
+            (*self.mission).clone(),
+            findings,
+            endpoints,
+        ))
+    }
+
     /// Build the JSON report for the current session and write it without
     /// blocking the event loop.
     pub(super) async fn export_report(&self, overwrite: bool) -> anyhow::Result<ExportOutcome> {
-        let findings = self.storage.findings_by_session(self.mission.id).await?;
-        let endpoints = self.storage.endpoints_by_session(self.mission.id).await?;
-        let report = SessionReport::build((*self.mission).clone(), findings, endpoints);
+        let report = self.session_report().await?;
         let json = report.export_json(self.redact_report)?;
         let path = self.report_path.clone();
         let written = {
@@ -199,6 +234,29 @@ impl Controller {
             ExportOutcome::Exists(path.display().to_string())
         })
     }
+}
+
+async fn record_dynamic_finding(
+    storage: &dyn Storage,
+    mission: &Mission,
+    finding: &Finding,
+) -> webrev_core::Result<()> {
+    storage.insert_finding(finding).await?;
+    if let Some(url) = finding
+        .url
+        .as_deref()
+        .filter(|_| finding.kind == FindingKind::Endpoint)
+    {
+        let method = finding
+            .value
+            .split_whitespace()
+            .next()
+            .map_or(Method::Unknown, Method::parse);
+        let endpoint = Endpoint::new(url, method, finding.provenance.source)
+            .with_scope(mission.scope.classify(url));
+        storage.insert_endpoint(mission.id, &endpoint).await?;
+    }
+    Ok(())
 }
 
 /// Write `bytes` to `path`. Without `overwrite` the file is created exclusively
@@ -235,7 +293,44 @@ fn write_report(path: &Path, bytes: &[u8], overwrite: bool) -> std::io::Result<b
 #[cfg(test)]
 mod redaction_tests {
     use super::*;
-    use webrev_core::WebrevError;
+    use webrev_core::{Confidence, EndpointConfidence, Scope, Source, WebrevError};
+    use webrev_storage::InMemoryStorage;
+
+    #[tokio::test]
+    async fn graph_recognizes_stored_browser_endpoints_and_masks_urls() {
+        let mission = Mission::new("graph", Scope::new(vec!["app.test".into()], vec![]), vec![]);
+        let storage = Arc::new(InMemoryStorage::new());
+        storage.create_session(&mission).await.unwrap();
+        let token = "dummy-credential-for-graph";
+        let endpoint = Endpoint::new(
+            format!("https://app.test/api?token={token}"),
+            Method::Get,
+            Source::Browser,
+        );
+        let finding = Finding::from_endpoint(mission.id, &endpoint, Confidence::High);
+        record_dynamic_finding(storage.as_ref(), &mission, &finding)
+            .await
+            .unwrap();
+        let controller = Controller {
+            mission: Arc::new(mission),
+            opsec: Arc::new(OpsecConfig::default()),
+            registry: Arc::new(ExtractorRegistry::with_defaults()),
+            storage,
+            cancel: CancellationToken::new(),
+            report_path: PathBuf::new(),
+            redact_report: false,
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        controller.finish_scan(&tx, "done".to_owned()).await;
+        let UiEvent::GraphUpdated(graph) = rx.try_recv().unwrap() else {
+            panic!("expected graph before scan completion");
+        };
+        let node = graph.nodes().values().next().unwrap();
+        assert_eq!(node.confidence, Some(EndpointConfidence::Observed));
+        assert!(node.label.starts_with("GET https://app.test/api"));
+        assert!(!node.label.contains(token));
+        assert!(matches!(rx.try_recv().unwrap(), UiEvent::ScanFinished(_)));
+    }
 
     // The TUI status bar is an on-screen display, not an exported report:
     // per docs/security.md, seeds and tokens here stay masked regardless of

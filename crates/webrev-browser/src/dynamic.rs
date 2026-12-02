@@ -2,8 +2,11 @@
 //! The dynamic-analysis entry point: drive a page for a bounded dwell time and
 //! return the endpoints observed via injected hooks and CDP network capture.
 
-use crate::har::{Har, HarEntry};
-use crate::hooks::{self, HookRecord};
+mod capture;
+mod provenance;
+
+use self::capture::{AbortOnDrop, NetworkCapture};
+use crate::hooks;
 use crate::policy::{
     destructive_keyword, interaction_refusal, request_refusal, DynamicRunReport, InteractionPolicy,
     RefusalLog, RefusedInteraction,
@@ -17,20 +20,15 @@ use chromiumoxide::cdp::browser_protocol::fetch::{
     ContinueRequestParams, EventRequestPaused, FailRequestParams,
 };
 use chromiumoxide::cdp::browser_protocol::network::{
-    EnableParams, ErrorReason, EventRequestWillBeSent, EventWebSocketCreated,
-    EventWebSocketFrameReceived, EventWebSocketFrameSent, Headers, RequestId,
-    SetExtraHttpHeadersParams,
+    EnableParams, ErrorReason, Headers, SetExtraHttpHeadersParams,
 };
 use futures::StreamExt;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
-use webrev_core::{
-    Confidence, Endpoint, Finding, FindingKind, Method, Provenance, Result, Scope, SessionId,
-    Source,
-};
+use webrev_core::{Finding, Result, Scope, SessionId};
 
 fn browser_request_allowed(scope: &Scope, url: &str) -> bool {
     if url.starts_with("about:") || url.starts_with("data:") || url.starts_with("blob:") {
@@ -46,21 +44,6 @@ fn browser_request_allowed(scope: &Scope, url: &str) -> bool {
                 .is_some_and(|authority| authority.contains('@'))
         })
         && scope.allows_browser_url(url)
-}
-
-/// Capture tasks must stop even if setup, navigation or collection fails.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl AbortOnDrop {
-    fn abort(&self) {
-        self.0.abort();
-    }
-}
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 fn browser_err<E: Display>(e: E) -> webrev_core::WebrevError {
@@ -102,16 +85,6 @@ const CLICK_SETTLE: Duration = Duration::from_millis(200);
 /// Clickable elements attributed per interaction pass. Bounded so a page with
 /// hundreds of buttons does not turn the dwell period into a linear scan.
 const MAX_CLICKS_PER_PASS: usize = 10;
-/// Captured WebSocket frames are bounded in both count and per-frame length:
-/// a chatty socket (live chat, telemetry) should not grow the finding set
-/// unboundedly or balloon storage with megabyte payloads.
-const MAX_WS_FRAMES: usize = 50;
-const MAX_WS_PAYLOAD_CHARS: usize = 500;
-/// Captured HAR requests are bounded the same way: a chatty page (long-polling,
-/// analytics beacons) over a long `--duration` dwell should not grow the
-/// pre-dedup request log unboundedly.
-const MAX_HAR_ENTRIES: usize = 2000;
-
 /// Clickable elements the active-interaction driver considers, excluding
 /// ones it has already examined this dwell (see `data-webrev-seen` below).
 /// Without the exclusion, a page with more clickable elements than
@@ -442,94 +415,7 @@ pub async fn run_dynamic_with_report(
                 .map_err(browser_err)?;
         }
 
-        // Capture CDP network requests in the background.
-        let har = Arc::new(Mutex::new(Har::new()));
-        let mut requests = page
-            .event_listener::<EventRequestWillBeSent>()
-            .await
-            .map_err(browser_err)?;
-        let har_capture = Arc::clone(&har);
-        let collector = tokio::spawn(async move {
-            while let Some(event) = requests.next().await {
-                let req = &event.request;
-                let headers = serde_json::to_value(&req.headers)
-                    .ok()
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or_default();
-                if let Ok(mut har) = har_capture.lock() {
-                    if har.entries.len() < MAX_HAR_ENTRIES {
-                        har.push(HarEntry {
-                            method: req.method.clone(),
-                            url: req.url.clone(),
-                            headers,
-                        });
-                    }
-                }
-            }
-        });
-        let collector = AbortOnDrop(collector);
-
-        // Capture WebSocket endpoints opened by the page, keyed by CDP request id
-        // so frames (captured separately below) can be attributed to a URL.
-        let ws_sockets = Arc::new(Mutex::new(HashMap::<RequestId, String>::new()));
-        let mut ws_events = page
-            .event_listener::<EventWebSocketCreated>()
-            .await
-            .map_err(browser_err)?;
-        let ws_capture = Arc::clone(&ws_sockets);
-        let ws_collector = tokio::spawn(async move {
-            while let Some(event) = ws_events.next().await {
-                if let Ok(mut sockets) = ws_capture.lock() {
-                    sockets.insert(event.request_id.clone(), event.url.clone());
-                }
-            }
-        });
-        let ws_collector = AbortOnDrop(ws_collector);
-
-        // Capture WebSocket frame payloads both ways. webrev only observes: it
-        // never resends traffic, but the captured payloads let an operator
-        // replay the exchange with whichever tool they prefer (Burp, websocat).
-        let ws_frames = Arc::new(Mutex::new(Vec::<(RequestId, &'static str, String)>::new()));
-
-        let mut ws_sent_events = page
-            .event_listener::<EventWebSocketFrameSent>()
-            .await
-            .map_err(browser_err)?;
-        let frames_sent = Arc::clone(&ws_frames);
-        let ws_sent_collector = tokio::spawn(async move {
-            while let Some(event) = ws_sent_events.next().await {
-                if let Ok(mut frames) = frames_sent.lock() {
-                    if frames.len() < MAX_WS_FRAMES {
-                        frames.push((
-                            event.request_id.clone(),
-                            "sent",
-                            event.response.payload_data.clone(),
-                        ));
-                    }
-                }
-            }
-        });
-        let ws_sent_collector = AbortOnDrop(ws_sent_collector);
-
-        let mut ws_recv_events = page
-            .event_listener::<EventWebSocketFrameReceived>()
-            .await
-            .map_err(browser_err)?;
-        let frames_recv = Arc::clone(&ws_frames);
-        let ws_recv_collector = tokio::spawn(async move {
-            while let Some(event) = ws_recv_events.next().await {
-                if let Ok(mut frames) = frames_recv.lock() {
-                    if frames.len() < MAX_WS_FRAMES {
-                        frames.push((
-                            event.request_id.clone(),
-                            "received",
-                            event.response.payload_data.clone(),
-                        ));
-                    }
-                }
-            }
-        });
-        let ws_recv_collector = AbortOnDrop(ws_recv_collector);
+        let capture = NetworkCapture::start(&page, &cancel).await?;
 
         with_timeout(&cancel, page.goto(url)).await?;
 
@@ -672,109 +558,8 @@ pub async fn run_dynamic_with_report(
             .await?
             .into_value()
             .map_err(browser_err)?;
-        collector.abort();
-        ws_collector.abort();
-        ws_sent_collector.abort();
-        ws_recv_collector.abort();
         interceptor.abort();
-
-        let har = match Arc::try_unwrap(har) {
-            Ok(lock) => lock.into_inner().unwrap_or_default(),
-            Err(shared) => shared.lock().map(|g| g.clone()).unwrap_or_default(),
-        };
-
-        // Merge hook records (high confidence) with HAR entries (medium),
-        // deduplicating on the original URL.
-        let mut seen: BTreeSet<(String, Method)> = BTreeSet::new();
-        let mut findings: Vec<Finding> = Vec::new();
-
-        if let Ok(records) = serde_json::from_str::<Vec<HookRecord>>(&raw) {
-            for mut record in records {
-                if let Ok(resolved) = url::Url::parse(url).and_then(|base| base.join(&record.url)) {
-                    record.url = resolved.to_string();
-                }
-                if request_refusal(
-                    browser_request_allowed(&scope, &record.url),
-                    interaction_policy,
-                    &record.method,
-                )
-                .is_some()
-                {
-                    continue;
-                }
-                if seen.insert((record.url.clone(), Method::parse(&record.method))) {
-                    let endpoint =
-                        Endpoint::new(record.url, Method::parse(&record.method), Source::Browser);
-                    let mut finding = Finding::from_endpoint(session, &endpoint, Confidence::High);
-                    // Attribute the call to the UI element whose click caused it,
-                    // when the active-interaction driver recorded one: the
-                    // before/after diff that turns a flat endpoint list into
-                    // "clicking Delete Account calls DELETE /api/account".
-                    if let Some(trigger) = record.trigger {
-                        finding.provenance =
-                            Provenance::new(Source::Browser, Some(format!("click: {trigger}")));
-                    }
-                    findings.push(finding);
-                }
-            }
-        }
-        for endpoint in har.endpoints() {
-            if request_refusal(
-                browser_request_allowed(&scope, &endpoint.url),
-                interaction_policy,
-                &endpoint.method.to_string(),
-            )
-            .is_some()
-            {
-                continue;
-            }
-            if seen.insert((endpoint.url.clone(), endpoint.method)) {
-                findings.push(Finding::from_endpoint(
-                    session,
-                    &endpoint,
-                    Confidence::Medium,
-                ));
-            }
-        }
-
-        // WebSocket endpoints the page opened.
-        let sockets = ws_sockets.lock().map(|m| m.clone()).unwrap_or_default();
-        for socket_url in sockets.values() {
-            if !browser_request_allowed(&scope, socket_url) {
-                continue;
-            }
-            if seen.insert((socket_url.clone(), Method::Get)) {
-                let endpoint = Endpoint::new(socket_url.clone(), Method::Get, Source::Browser);
-                findings.push(Finding::from_endpoint(session, &endpoint, Confidence::High));
-            }
-        }
-
-        // WebSocket frame payloads, attributed back to their socket's URL.
-        // webrev only observes these; replaying them is left to the operator's
-        // tool of choice (Burp, websocat, …).
-        let frames = ws_frames.lock().map(|v| v.clone()).unwrap_or_default();
-        for (request_id, direction, payload) in frames {
-            let socket_url = sockets
-                .get(&request_id)
-                .cloned()
-                .unwrap_or_else(|| "unknown".to_owned());
-            let mut payload = payload;
-            if payload.chars().count() > MAX_WS_PAYLOAD_CHARS {
-                payload = payload
-                    .chars()
-                    .take(MAX_WS_PAYLOAD_CHARS)
-                    .collect::<String>()
-                    + "…";
-            }
-            findings.push(Finding::new(
-                session,
-                FindingKind::WebSocketFrame,
-                None,
-                payload,
-                Confidence::Medium,
-                Provenance::new(Source::Browser, Some(format!("{direction} {socket_url}"))),
-            ));
-        }
+        let findings = capture.findings(&raw, url, &scope, session, interaction_policy);
 
         let mut captured = refusals
             .lock()
