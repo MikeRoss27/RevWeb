@@ -8,6 +8,7 @@ pub use endpoints::{
     GhostEndpointExtractor, GraphQlExtractor, HtmlExtractor, JsAstExtractor, JsRegexExtractor,
     NextJsExtractor, SourceMapExtractor, SpaRouteExtractor,
 };
+pub(crate) use metadata::NuxtExtractor;
 pub use metadata::{
     BucketExtractor, ConfigExtractor, CspExtractor, DomSinkExtractor, ManifestExtractor,
     ParamExtractor, TechExtractor, WasmExtractor,

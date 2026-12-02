@@ -1,4 +1,5 @@
 //! Application state, separated from navigation and incoming-event updates.
+mod graph;
 mod navigation;
 mod session;
 mod tab;
@@ -37,6 +38,7 @@ pub struct App {
     pub sort_by_severity: bool,
     /// Selection/scroll state for the active list tab.
     pub list_state: ListState,
+    pub(crate) graph: graph::GraphView,
     /// Case-insensitive substring filter applied to the active list.
     pub filter: String,
     /// True while the filter input line is capturing keystrokes.
@@ -94,6 +96,7 @@ impl App {
             show_help: false,
             sort_by_severity: false,
             list_state: ListState::default(),
+            graph: graph::GraphView::default(),
             filter: String::new(),
             filtering: false,
             finding_data: Vec::new(),

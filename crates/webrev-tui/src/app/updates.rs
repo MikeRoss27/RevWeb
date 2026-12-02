@@ -29,6 +29,7 @@ impl App {
                 self.show_toast(&s);
                 self.status = s;
             }
+            UiEvent::GraphUpdated(graph) => self.set_graph(graph),
             UiEvent::Lagged(n) => {
                 let note = format!("{n} pipeline events dropped (UI fell behind)");
                 self.push_log(&format!("[status] {note}"));

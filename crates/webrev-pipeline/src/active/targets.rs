@@ -74,6 +74,8 @@ mod tests {
             mk("search?q=b"),
             mk("https://outside.test/api/1"),
             mk("/api/users/{id}"),
+            mk("../resources/{}.json"),
+            mk("/api/search?q={}"),
         ];
         let targets = active_targets(&mission, &findings);
         let urls: Vec<_> = targets.iter().map(|e| e.url.as_str()).collect();

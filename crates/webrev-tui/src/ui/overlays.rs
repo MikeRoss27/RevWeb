@@ -7,7 +7,8 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph, Wrap},
     Frame,
 };
-use webrev_core::{Finding, FindingKind};
+use std::collections::BTreeSet;
+use webrev_core::{redact_url, Finding, FindingKind, Source};
 
 /// A centered popup listing every key binding, grouped by purpose.
 pub(super) fn render_help(frame: &mut Frame, area: Rect) {
@@ -37,6 +38,8 @@ pub(super) fn render_help(frame: &mut Frame, area: Rect) {
         Line::from(""),
         heading("Inspect"),
         key("Enter", "open/close detail of the selected row"),
+        key("Graph", "Enter focuses or opens a relation"),
+        key("Esc", "return to the node list or previous graph node"),
         key("/", "filter the active list (Enter apply · Esc clear)"),
         key("o", "toggle severity sort (Endpoints/Findings)"),
         Line::from(""),
@@ -102,6 +105,11 @@ pub(super) fn render_detail(frame: &mut Frame, area: Rect, finding: &Finding, sc
                 .unwrap_or_else(|| "—".to_owned()),
         ),
     ];
+    lines.extend(
+        browser_pages(finding)
+            .into_iter()
+            .map(|page| field("page", page)),
+    );
     if let Some(evidence) = &finding.evidence {
         lines.extend(
             evidence
@@ -149,6 +157,18 @@ pub(super) fn render_detail(frame: &mut Frame, area: Rect, finding: &Finding, sc
     let offset = scroll.min(u16::try_from(maximum).unwrap_or(u16::MAX));
     frame.render_widget(paragraph.block(block).scroll((offset, 0)), popup);
     offset
+}
+
+fn browser_pages(finding: &Finding) -> BTreeSet<String> {
+    finding
+        .provenances
+        .iter()
+        .filter(|source| *source != &finding.provenance)
+        .filter(|source| source.source == Source::Browser)
+        .filter_map(|source| source.location.as_deref())
+        .filter(|location| location.starts_with("https://") || location.starts_with("http://"))
+        .map(redact_url)
+        .collect()
 }
 
 /// A rectangle of `width`×`height` centered inside `area` (clamped to it).

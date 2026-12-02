@@ -515,6 +515,12 @@ de généralisation à tous les sites.
 - [ ] Profil SPA, critère poolé (révisé le 2026-10-19) sur `main` 6b33d8d : lot prévu de 6 invocations (180 paires/révision) p95 +16,0 % mais IC 95 % haut +20,5 % → non démontré ; réplication de 6 (décidée après coup) +15,0 % (haut +18,8 %), 12 ensemble +15,2 % (haut +18,5 %), RSS max +4,4 %. Case non cochée tant que le pool de référence n'est pas tranché (voir « État de l'étape 5 »). Mesure précédente, critère d'origine (b3f5e42, machine calme, binaires fixes, 300 paires) : p95 poolé +16,8% (≤20%) mais >20% dans 3 invocations sur 10 de 30 paires; RSS +9,8 à +15,5% (≤25%) dans 10 invocations sur 10, avec une invocation à base anormalement basse (+48%) non reproduite, cause non établie. Non reproductible au sens du critère écrit, donc non coché. Le PASS du 2026-10-17 (p95 +18,64%, RSS +6,69%, 60/60 scans réussis) précède ces changements. Pour mémoire, le lockfile baseline est réécrit pour ses arêtes locales, sans changement de version/source/checksum des paquets externes.
 - [ ] Corpus externe représentatif avec positifs et négatifs, labels examinés indépendamment.
 
+Le [lot WPT Fetch](benchmarks/external-endpoints/wpt-fetch-v1/README.md)
+ajoute cinq positifs et cinq négatifs pour les détecteurs d'endpoints.
+Les tests sont issus d'un projet indépendant. Le choix des fichiers et
+l'annotation pour les détecteurs sont faits ici. Le critère de
+représentativité et de revue indépendante reste ouvert.
+
 **Objectifs de performance :**
 - Surcoût de temps d'exécution p95 ≤ 20 %.
 - Augmentation de mémoire maximale ≤ 25 %.

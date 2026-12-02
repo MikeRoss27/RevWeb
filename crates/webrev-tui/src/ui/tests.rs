@@ -39,6 +39,29 @@ fn finding_detail_keeps_the_detected_secret_visible() {
 }
 
 #[test]
+fn browser_details_show_the_origin_page_with_credentials_masked() {
+    let mut app = App::new("browser detail fixture".into(), Scope::default());
+    let mut finding = Finding::new(
+        SessionId::new(),
+        FindingKind::Endpoint,
+        Some("https://app.test/api".into()),
+        "GET https://app.test/api",
+        Confidence::High,
+        Provenance::new(Source::Browser, Some("click: Load".into())),
+    );
+    finding.provenances.push(Provenance::new(
+        Source::Browser,
+        Some("https://app.test/iframe?token=example-secret".into()),
+    ));
+    app.apply(UiEvent::Pipeline(PipelineEvent::Finding(Box::new(finding))));
+    app.toggle_detail();
+    let screen = render_text(&mut app);
+    assert!(screen.contains("click: Load"));
+    assert!(screen.contains("page        https://app.test/iframe?token=[REDACTED]"));
+    assert!(!screen.contains("example-secret"));
+}
+
+#[test]
 fn help_overlay_and_empty_panel_render_after_the_split() {
     let mut app = App::new("render fixture".into(), Scope::default());
     assert!(render_text(&mut app).contains("render fixture"));
@@ -46,6 +69,87 @@ fn help_overlay_and_empty_panel_render_after_the_split() {
     let screen = render_text(&mut app);
     assert!(screen.contains("Navigate"));
     assert!(screen.contains("export the JSON report"));
+}
+
+#[test]
+fn graph_navigation_follows_relations_and_restores_the_filtered_selection() {
+    use webrev_core::{Endpoint, Method, Mission};
+    use webrev_report::{RenderOptions, SessionReport};
+
+    let mut app = App::new("graph fixture".into(), Scope::default());
+    app.select_tab(Tab::Graph);
+    assert!(render_text(&mut app).contains("Available after the first scan finishes."));
+
+    let mission: Mission = Mission::new("fixture", Scope::default(), vec![]);
+    let endpoint = "https://app.test/api/users";
+    let script = "https://app.test/app.js";
+    let finding = Finding::new(
+        mission.id,
+        FindingKind::Endpoint,
+        Some(endpoint.into()),
+        "GET /api/users",
+        Confidence::High,
+        Provenance::new(Source::JsAst, Some(script.into())),
+    );
+    let linked_page = Finding::new(
+        mission.id,
+        FindingKind::Link,
+        Some("https://app.test/help".into()),
+        "help",
+        Confidence::High,
+        Provenance::new(Source::JsAst, Some(script.into())),
+    );
+    let report = SessionReport::build(
+        mission,
+        vec![finding, linked_page],
+        vec![Endpoint::new(endpoint, Method::Get, Source::Browser)],
+    );
+    app.apply(UiEvent::GraphUpdated(
+        report.relation_graph(RenderOptions::default()),
+    ));
+    assert!(render_text(&mut app).contains("→ reveals GET https://app.test/api/users"));
+
+    app.begin_filter();
+    for c in "/api/USERS".chars() {
+        app.filter_push(c);
+    }
+    app.filter_confirm();
+    assert_eq!(app.visible_items().len(), 1);
+    let screen = render_text(&mut app);
+    assert!(screen.contains("← reveals https://app.test/app.js"));
+    assert!(screen.contains("evidence=observed"));
+
+    app.toggle_detail();
+    assert!(app.graph.details_focused);
+    assert!(render_text(&mut app).contains("▶ ← reveals"));
+    app.toggle_detail();
+    assert_eq!(app.selected_graph_node().unwrap().1.label, script);
+    assert!(app.filter.is_empty());
+    assert!(render_text(&mut app).contains("→ reveals"));
+
+    app.toggle_detail();
+    app.scroll_down();
+    assert!(render_text(&mut app).contains("▶ → links_to"));
+    app.scroll_to_top();
+    assert!(render_text(&mut app).contains("▶ → reveals"));
+    app.toggle_detail();
+    assert_eq!(
+        app.selected_graph_node().unwrap().1.label,
+        format!("GET {endpoint}")
+    );
+    app.back();
+    assert_eq!(app.selected_graph_node().unwrap().1.label, script);
+    assert!(app.graph.details_focused);
+    app.back();
+    assert!(!app.graph.details_focused);
+    app.back();
+    assert_eq!(
+        app.selected_graph_node().unwrap().1.label,
+        format!("GET {endpoint}")
+    );
+    assert!(app.graph.details_focused);
+    assert_eq!(app.filter, "/api/USERS");
+    assert!(render_text(&mut app).contains("▶ ← reveals"));
 }
 
 #[test]

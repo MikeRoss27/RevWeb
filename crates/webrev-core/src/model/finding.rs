@@ -276,6 +276,15 @@ impl Finding {
         }
     }
 
+    /// Retain one distinct provenance within the per-finding capacity.
+    pub fn add_provenance(&mut self, provenance: Provenance) {
+        if self.provenances.len() < MAX_PROVENANCES_PER_FINDING
+            && !self.provenances.contains(&provenance)
+        {
+            self.provenances.push(provenance);
+        }
+    }
+
     /// Retain independent observations without claiming that repeated leads
     /// constitute proof of exploitability.
     pub fn merge_from(&mut self, other: Self) {
@@ -283,9 +292,7 @@ impl Finding {
             if self.provenances.len() >= MAX_PROVENANCES_PER_FINDING {
                 break;
             }
-            if !self.provenances.contains(&provenance) {
-                self.provenances.push(provenance);
-            }
+            self.add_provenance(provenance);
         }
         for detector in other.detectors {
             if !self.detectors.contains(&detector) {

@@ -7,6 +7,7 @@ use webrev_pipeline::{run_active_scan, PipelineEvent};
 
 impl Controller {
     pub(super) fn start_active(&self, ui_tx: UnboundedSender<UiEvent>) {
+        let this = self.clone();
         let mission = Arc::clone(&self.mission);
         let opsec = Arc::clone(&self.opsec);
         let storage = Arc::clone(&self.storage);
@@ -32,7 +33,7 @@ impl Controller {
                 }
                 Err(e) => format!("active scan error: {e}"),
             };
-            let _ = ui_tx.send(UiEvent::ScanFinished(message));
+            this.finish_scan(&ui_tx, message).await;
         });
     }
 }

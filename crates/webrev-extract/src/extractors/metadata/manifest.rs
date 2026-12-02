@@ -1,8 +1,7 @@
 // crates/webrev-extract/src/extractors/metadata/manifest.rs
 //! Parses JSON documents discovered during the crawl: W3C web app manifests
 //! and build-tool asset manifests (webpack `asset-manifest.json`, Vite
-//! `manifest.json`). This is the one extractor that reads `ContentKind::Json`
-//! — everything else here operates on HTML or JavaScript text.
+//! `manifest.json`).
 //!
 //! An asset manifest lists every emitted chunk file, including ones no page
 //! ever links to directly (a lazy-loaded admin panel, a feature-flagged
@@ -91,6 +90,11 @@ impl Extractor for ManifestExtractor {
         let Ok(value) = serde_json::from_str::<Value>(&input.body) else {
             return Vec::new();
         };
+        // The Nuxt extractor owns this schema. Its paths are route metadata,
+        // so the generic asset walker would mislabel them as scripts.
+        if super::nuxt::app_manifest(input.url.as_deref(), &value).is_some() {
+            return Vec::new();
+        }
 
         if is_web_app_manifest(&value) {
             let Value::Object(map) = &value else {

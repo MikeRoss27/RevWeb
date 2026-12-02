@@ -84,19 +84,26 @@ impl Drop for Fixture {
     }
 }
 
-async fn drain_scan(app: &mut App, rx: &mut mpsc::UnboundedReceiver<UiEvent>) {
+async fn drain_scan(app: &mut App, rx: &mut mpsc::UnboundedReceiver<UiEvent>) -> bool {
     tokio::time::timeout(Duration::from_secs(10), async {
+        let mut graph_ready = false;
         loop {
             let event = rx.recv().await.unwrap();
             let finished = matches!(&event, UiEvent::ScanFinished(_));
+            if let UiEvent::GraphUpdated(graph) = &event {
+                graph_ready = graph
+                    .edges()
+                    .iter()
+                    .any(|(_, _, relation)| *relation == "detected_on");
+            }
             app.apply(event);
             if finished {
-                break;
+                break graph_ready;
             }
         }
     })
     .await
-    .expect("scan must finish and release the UI");
+    .expect("scan must finish and release the UI")
 }
 
 #[tokio::test]
@@ -137,7 +144,7 @@ async fn tui_active_key_surfaces_real_probe_results_after_static_recon() {
         &tx,
     );
     assert!(app.scanning);
-    drain_scan(&mut app, &mut rx).await;
+    assert!(drain_scan(&mut app, &mut rx).await);
     assert!(!app.scanning);
     assert!(app.tab_count(crate::app::Tab::Technologies) >= 2);
     let active = map_key(crossterm::event::KeyEvent::new(
@@ -145,7 +152,7 @@ async fn tui_active_key_surfaces_real_probe_results_after_static_recon() {
         crossterm::event::KeyModifiers::NONE,
     ));
     handle_action(active, &mut app, &controller, &tx);
-    drain_scan(&mut app, &mut rx).await;
+    assert!(drain_scan(&mut app, &mut rx).await);
     assert!(!app.scanning);
     for category in ["IDOR", "XSS", "SQLi"] {
         assert!(

@@ -1,5 +1,6 @@
 //! Render the frame by composing chrome, panels and overlays.
 mod chrome;
+mod graph;
 mod overlays;
 mod panels;
 #[cfg(test)]

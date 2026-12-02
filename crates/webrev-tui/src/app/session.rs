@@ -1,6 +1,6 @@
 //! Scan session state: spinner clock, progress line, toasts, quit/export flow.
 
-use super::App;
+use super::{App, Tab};
 use std::time::{Duration, Instant};
 use webrev_core::model::triage::terminal_text;
 
@@ -118,10 +118,12 @@ impl App {
             self.show_help = false;
         } else if self.show_detail {
             self.show_detail = false;
-        } else if !self.filter.is_empty() {
-            self.filter_cancel();
-        } else {
-            self.request_quit();
+        } else if self.tab != Tab::Graph || !self.back_in_graph() {
+            if self.filter.is_empty() {
+                self.request_quit();
+            } else {
+                self.filter_cancel();
+            }
         }
     }
 
