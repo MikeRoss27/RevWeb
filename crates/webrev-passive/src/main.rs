@@ -30,7 +30,7 @@ struct OfflineReport {
 
 #[derive(Serialize)]
 struct FileReport {
-    path: PathBuf,
+    path: String,
     summary: Summary,
     findings: Vec<Finding>,
 }
@@ -45,7 +45,7 @@ fn main() -> Result<()> {
             let result = analyze(&registry, &path)
                 .with_context(|| format!("could not inspect {}", path.display()))?;
             Ok(FileReport {
-                path,
+                path: path.to_string_lossy().into_owned(),
                 summary: result.summary,
                 findings: result.findings,
             })
