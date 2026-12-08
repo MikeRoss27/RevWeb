@@ -3959,6 +3959,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "webrev-passive"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+ "url",
+ "webrev-core",
+ "webrev-extract",
+ "webrev-report",
+]
+
+[[package]]
 name = "webrev-pipeline"
 version = "0.2.0"
 dependencies = [

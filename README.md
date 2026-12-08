@@ -120,6 +120,8 @@ investigation and `--active` adds security probes. The TUI exposes all three mod
 
 ## Install
 
+For local-file analysis and JSON reports, see the [WebRev Passive edition](docs/passive.md).
+
 ### Linux x86-64 (prebuilt)
 
 On Linux x86-64 with glibc, this downloads the
