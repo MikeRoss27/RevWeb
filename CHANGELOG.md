@@ -26,6 +26,8 @@ benchmark history lives in [docs/changelog-reliability.md](docs/changelog-reliab
   components are unknown, including templates read through a supported local
   alias in `fetch`.
 
+- Updated `serde_json` to address RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 ## [0.1.0] - 2026-11-27
 
 First public release. Static, dynamic and active analysis of web applications,
