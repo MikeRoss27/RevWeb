@@ -20,22 +20,22 @@ paths or other source data.
 ### Linux x86-64
 
 The latest published passive binary is
-[passive-v0.2.1](https://github.com/MikeRoss27/RevWeb/releases/tag/passive-v0.2.1).
+[passive-v0.2.0](https://github.com/MikeRoss27/RevWeb/releases/tag/passive-v0.2.0).
 The installer verifies the pinned archive checksum and installs only
 `webrev-passive`; it does not create a `webrev` command. Use
 `webrev-passive -h` for help. Set `WEBREV_INSTALL_DIR` to choose another
 directory.
 
 ```sh
-curl -fsSLo install.sh https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.1/install.sh && sh install.sh
+curl -fsSLo install.sh https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.0/install.sh && sh install.sh
 ```
 
 For manual installation, download the Linux archive and `SHA256SUMS` to
 the same directory and verify them before extracting.
-[Release files](https://github.com/MikeRoss27/RevWeb/releases/tag/passive-v0.2.1)
+[Release files](https://github.com/MikeRoss27/RevWeb/releases/tag/passive-v0.2.0)
 
 ```sh
-sha256sum -c SHA256SUMS && tar -xzf webrev-passive-0.2.1-x86_64-unknown-linux-gnu.tar.gz
+sha256sum -c SHA256SUMS && tar -xzf webrev-passive-0.2.0-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 ### Windows x64

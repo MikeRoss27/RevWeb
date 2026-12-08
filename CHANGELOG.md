@@ -6,6 +6,8 @@ benchmark history lives in [docs/changelog-reliability.md](docs/changelog-reliab
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-08
+
 - Clarified installation: the CLI and TUI edition is listed first, and the
   Passive edition is documented as a separate local-file inspector that does
   not install `webrev` or provide `scan`.

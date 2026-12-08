@@ -3,9 +3,9 @@ set -eu
 
 main() {
     # Defaults for local runs; the release workflow replaces both values.
-    version=0.2.1
+    version=0.2.0
     archive="webrev-passive-$version-x86_64-unknown-linux-gnu.tar.gz"
-    digest=700b88c316749dddcc354ad02fc95ff116b688e07a4837d91f0e3cd10230141a
+    digest=f783def4157486fba74b9e60feca80477053ce6f734969191a75bdf028b20d71
     release_url="https://github.com/MikeRoss27/RevWeb/releases/download/passive-v$version"
     install_dir="${WEBREV_INSTALL_DIR:-$HOME/.local/bin}"
 
