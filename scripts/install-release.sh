@@ -3,7 +3,7 @@
 #
 # Usage:
 #   curl -fsSL https://github.com/MikeRoss27/RevWeb/releases/latest/download/install.sh | sh
-#   curl -fsSL .../install.sh | sh -s -- --version 0.2.1
+#   curl -fsSL .../install.sh | sh -s -- --version 0.2.2
 #
 # Environment:
 #   WEBREV_VERSION       Release to install (default: latest full release)

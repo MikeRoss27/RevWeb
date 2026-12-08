@@ -4,7 +4,7 @@ Download and install the latest WebRev CLI + TUI release.
 .EXAMPLE
 irm https://github.com/MikeRoss27/RevWeb/releases/latest/download/install.ps1 | iex
 .EXAMPLE
-.\install.ps1 -Version 0.2.1 -InstallDir C:\Tools\webrev
+.\install.ps1 -Version 0.2.2 -InstallDir C:\Tools\webrev
 #>
 [CmdletBinding()]
 param(
