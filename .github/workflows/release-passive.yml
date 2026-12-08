@@ -1,0 +1,145 @@
+name: WebRev Passive
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release-passive.yml
+      - scripts/export_passive_source.py
+      - docs/passive.md
+      - Cargo.toml
+      - Cargo.lock
+      - crates/webrev-passive/**
+      - crates/webrev-core/**
+      - crates/webrev-extract/**
+      - crates/webrev-report/**
+  push:
+    branches: ['release/passive-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: passive-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Build and verify the offline bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: '1.98.1'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Export offline source and verify dependencies
+        run: |
+          python scripts/export_passive_source.py passive-source
+          cargo metadata --manifest-path passive-source/Cargo.toml --format-version 1 > passive-metadata.json
+          python - <<'PY'
+          import json
+          with open('passive-metadata.json', encoding='utf-8') as file:
+              metadata = json.load(file)
+          members = set(metadata['workspace_members'])
+          local = {pkg['name'] for pkg in metadata['packages'] if pkg['id'] in members}
+          assert local == {'webrev-passive', 'webrev-core', 'webrev-extract', 'webrev-report'}, local
+          network = {'reqwest', 'hyper', 'tokio', 'chromiumoxide', 'tungstenite', 'socket2'}
+          assert not (network & {pkg['name'] for pkg in metadata['packages']})
+          PY
+      - name: Build and smoke-test the archive
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/passive-target
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("passive-source/Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            test "$GITHUB_REF_NAME" = "release/passive-v$version"
+          fi
+          cargo build --manifest-path passive-source/Cargo.toml --release --locked -p webrev-passive
+          mkdir -p dist payload smoke
+          install -m 755 "$CARGO_TARGET_DIR/release/webrev-passive" payload/webrev-passive
+          cp passive-source/README.md passive-source/LICENSE payload/
+          archive="webrev-passive-$version-x86_64-unknown-linux-gnu.tar.gz"
+          tar -C payload -czf "dist/$archive" webrev-passive README.md LICENSE
+          (cd dist && sha256sum -- "$archive" > SHA256SUMS && sha256sum -c SHA256SUMS)
+          tar -C smoke -xzf "dist/$archive"
+          test "$(smoke/webrev-passive --version)" = "webrev-passive $version"
+          printf '%s\n' '<html><title>Offline fixture</title><a href="/contact">Contact</a></html>' > smoke/index.html
+          printf '%s\n' "const password = 'passive123';" > smoke/fixture.js
+          smoke/webrev-passive smoke/index.html smoke/fixture.js > smoke/report.json
+          python - <<'PY'
+          import json
+          with open('smoke/report.json', encoding='utf-8') as file:
+              raw = file.read()
+          report = json.loads(raw)
+          assert report['edition'] == 'passive'
+          assert len(report['files']) == 2
+          assert report['files'][0]['findings']
+          assert any(f['kind'] == 'Secret' for f in report['files'][1]['findings'])
+          assert 'passive123' not in raw
+          PY
+          if smoke/webrev-passive --active smoke/index.html; then
+            exit 1
+          fi
+          tar -C passive-source -czf dist/source.tar.gz .
+          printf '%s\n' "$version" > dist/version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: passive-verified-release
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish WebRev Passive
+    if: github.event_name == 'push'
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: passive-verified-release
+          path: dist
+      - name: Tag verified offline source and publish the archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat dist/version)
+          tag="passive-v$version"
+          test "$GITHUB_REF_NAME" = "release/$tag"
+          remote="https://github.com/$GITHUB_REPOSITORY.git"
+          archive="webrev-passive-$version-x86_64-unknown-linux-gnu.tar.gz"
+          (cd dist && sha256sum -c SHA256SUMS)
+          mkdir -p passive-source
+          tar -C passive-source -xzf dist/source.tar.gz
+          git -C passive-source init -q
+          git -C passive-source add --all
+          git -C passive-source -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -qm "WebRev Passive $version source"
+          gh auth setup-git --hostname github.com
+          if [ -n "$(git ls-remote --tags "$remote" "refs/tags/$tag")" ]; then
+            git -C passive-source fetch --no-tags --depth=1 "$remote" "refs/tags/$tag"
+            test "$(git -C passive-source rev-parse 'HEAD^{tree}')" = \
+              "$(git -C passive-source rev-parse 'FETCH_HEAD^{tree}')"
+          else
+            git -C passive-source push "$remote" "HEAD:refs/tags/$tag"
+          fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            mkdir -p released
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+              --pattern "$archive" --pattern SHA256SUMS --dir released
+            cmp dist/SHA256SUMS released/SHA256SUMS
+            (cd released && sha256sum -c SHA256SUMS)
+          else
+            gh release create "$tag" "dist/$archive" dist/SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+              --title "WebRev Passive v$version" --notes-file passive-source/README.md
+          fi

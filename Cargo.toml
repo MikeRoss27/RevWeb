@@ -10,6 +10,7 @@ members = [
     "crates/webrev-report",
     "crates/webrev-tui",
     "crates/webrev-cli",
+    "crates/webrev-passive",
 ]
 # cargo-fuzz targets are nightly-only and live in their own workspace.
 exclude = ["fuzz"]

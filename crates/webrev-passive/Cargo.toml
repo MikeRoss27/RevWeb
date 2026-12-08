@@ -1,0 +1,18 @@
+[package]
+name = "webrev-passive"
+description = "Inspect local web assets without making network requests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url = "2.5"
+webrev-core.workspace = true
+webrev-extract.workspace = true
+webrev-report.workspace = true
