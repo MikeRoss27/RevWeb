@@ -120,26 +120,46 @@ investigation and `--active` adds security probes. The TUI exposes all three mod
 
 ## Install
 
-### WebRev Passive 0.2.3
-
-**Linux x86-64** · Installs `webrev-passive` in `~/.local/bin`. Run
-`webrev-passive -h` for help.
-
-```sh
-curl -fsSLo install.sh https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.3/install.sh && sh install.sh
-```
-
-**Windows x64** · Download and extract the ZIP, then run `webrev-passive.exe`.
-[Windows ZIP](https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.3/webrev-passive-0.2.3-x86_64-pc-windows-msvc.zip)
-
-Run `webrev-passive index.html > report.json`. [Passive edition guide](docs/passive.md)
-
 ### WebRev CLI and TUI
 
-The published CLI and TUI release is [v0.1.0](https://github.com/MikeRoss27/RevWeb/releases/tag/v0.1.0).
-See the [installation guide](docs/installation.md) for portable bundles and source builds.
+The full toolkit: `webrev` and `webrev-tui`. This is the edition that provides
+`scan`, `static`, `dynamic`, `active`, `tui` and `report`.
 
-### Build from source
+Linux x86-64 prebuilt:
+
+```sh
+(
+  set -eu
+  version=0.2.0   # set 0.1.0 to pin the first public release
+  work_dir=$(mktemp -d)
+  trap 'rm -r -- "$work_dir"' EXIT
+  cd "$work_dir"
+  bundle=webrev-$version-x86_64-unknown-linux-gnu
+  release_url=https://github.com/MikeRoss27/RevWeb/releases/download/v$version
+  curl -fsSLO "$release_url/$bundle.tar.gz"
+  curl -fsSLO "$release_url/$bundle.tar.gz.sha256"
+  sha256sum -c "$bundle.tar.gz.sha256"
+  tar -xzf "$bundle.tar.gz"
+  sh "$bundle/scripts/install.sh"
+)
+```
+
+Windows and macOS: download the matching archive from the
+[v0.2.0 release](https://github.com/MikeRoss27/RevWeb/releases/tag/v0.2.0),
+verify its SHA-256, extract it, and run `scripts/install.ps1` or
+`scripts/install.sh`. See the [installation guide](docs/installation.md) for
+details.
+
+After installation:
+
+```sh
+webrev --version
+webrev scan --seed https://your-authorized-target.example/
+```
+
+If `webrev` is not found, add `~/.local/bin` to `PATH`.
+
+#### Build from source
 
 From a checkout, use the installer for your platform. Both installers require
 Rust 1.89+, a C compiler and CMake.
@@ -161,6 +181,16 @@ Already built? Add `-BinaryDir ./target/release` on Windows or
 Chromium/Chrome is needed only for dynamic analysis. `CHROME` can point to its
 executable. Static/active HTTP scans work without it.
 
+### WebRev Passive (optional)
+
+`webrev-passive` is a separate, offline edition for explicitly supplied local
+files. It is **not** the scanner: it does not install `webrev`, has no crawler,
+browser, probe engine or network client, and does not accept `scan` or `--seed`.
+
+The latest published passive binary is
+[passive-v0.2.1](https://github.com/MikeRoss27/RevWeb/releases/tag/passive-v0.2.1).
+See [docs/passive.md](docs/passive.md).
+
 ## Quick start
 
 ```console
@@ -172,9 +202,11 @@ $ webrev scan --seed https://app.example.com/
   ████     ▄▄▄▄▄▄▄▄   ██ ▄▄ ██ ██▄▄██ ██  ██ ██▀    ██▄▄██ ▀█▄  ▄█▀
   ████     ████████   ██▄██▄██ ██  ▄▄ ██  ██ ██     ██  ▄▄  ▀█▄▄█▀
   ████     ▀▀▀▀████    ▀▀  ▀▀   ▀▀▀▀  ▀▀▀▀▀  ▀▀      ▀▀▀▀     ▀▀
-  ████         ████   web security toolkit · v0.1.0
+  ████         ████   web security toolkit · v0.2.0
   ████         ████   authorized targets only
 ```
+
+`app.example.com` is a placeholder; replace it with your authorized target.
 
 ```bash
 # Application assessment: static + browser investigation + active probes
