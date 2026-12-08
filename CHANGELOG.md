@@ -6,6 +6,12 @@ benchmark history lives in [docs/changelog-reliability.md](docs/changelog-reliab
 
 ## [Unreleased]
 
+- Added standalone `install.sh` and `install.ps1` release assets with a
+  one-line install for Linux, macOS and Windows, plus manual verification
+  steps.
+- Release drafts now include both installers.
+- Reworked the README and installation guide around the prebuilt installers.
+
 ## [0.2.1] - 2026-12-08
 
 - Clarified installation: the CLI and TUI edition is listed first, and the

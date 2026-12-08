@@ -9,7 +9,134 @@ Install the CLI and the standalone TUI together. Static and active HTTP scans
 need no browser. Dynamic scanning requires an installed Chrome/Chromium; set
 `CHROME` to its executable if automatic discovery fails.
 
-## From this source checkout
+## Prebuilt binaries
+
+Supported platforms:
+
+- Linux x86-64 (glibc; built on Ubuntu 24.04)
+- macOS Intel (`x86_64-apple-darwin`)
+- macOS Apple Silicon (`aarch64-apple-darwin`)
+- Windows x64 (`x86_64-pc-windows-msvc`)
+
+No Rust toolchain is needed. Each archive contains `bin/webrev`,
+`bin/webrev-tui` (with `.exe` on Windows), install scripts, this guide, the
+license and `SHA256SUMS`.
+
+### Linux and macOS
+
+```sh
+curl -fsSL https://github.com/MikeRoss27/RevWeb/releases/latest/download/install.sh | sh
+```
+
+The installer detects the platform, downloads the matching archive, verifies
+its SHA-256, and installs `webrev` and `webrev-tui` in `~/.local/bin`. It prints
+the `PATH` line to add if that directory is not already in your shell path.
+
+Inspect the script before running it:
+
+```sh
+curl -fsSLO https://github.com/MikeRoss27/RevWeb/releases/latest/download/install.sh
+less install.sh
+sh install.sh
+```
+
+Pin a release or choose another directory:
+
+```sh
+curl -fsSL https://github.com/MikeRoss27/RevWeb/releases/download/v0.2.1/install.sh \
+  | sh -s -- --version 0.2.1 --install-dir "$HOME/.local/bin"
+```
+
+### Windows
+
+Open PowerShell and run:
+
+```powershell
+irm https://github.com/MikeRoss27/RevWeb/releases/latest/download/install.ps1 | iex
+```
+
+The installer detects Windows x64, downloads the matching ZIP, verifies its
+SHA-256, installs `webrev.exe` and `webrev-tui.exe` in
+`%USERPROFILE%\.cargo\bin`, and adds that directory to your user `PATH`. Open a
+new terminal afterwards.
+
+Inspect the script before running it:
+
+```powershell
+irm https://github.com/MikeRoss27/RevWeb/releases/latest/download/install.ps1 -OutFile install.ps1
+notepad install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Pin a release:
+
+```powershell
+$env:WEBREV_VERSION = '0.2.1'
+irm https://github.com/MikeRoss27/RevWeb/releases/download/v0.2.1/install.ps1 | iex
+```
+
+The Windows binaries are not code-signed, so SmartScreen may warn. Verify the
+SHA-256 shown by the installer, or use the manual steps below.
+
+### Manual installation
+
+Use these steps to verify the archive yourself, or when your platform is not
+covered by the installers.
+
+Linux x86-64:
+
+```sh
+version=0.2.1
+target=x86_64-unknown-linux-gnu
+base=https://github.com/MikeRoss27/RevWeb/releases/download/v$version
+curl -fsSLO "$base/webrev-$version-$target.tar.gz"
+curl -fsSLO "$base/webrev-$version-$target.tar.gz.sha256"
+sha256sum -c "webrev-$version-$target.tar.gz.sha256"
+tar -xzf "webrev-$version-$target.tar.gz"
+sh "webrev-$version-$target/scripts/install.sh"
+```
+
+macOS Apple Silicon (use `x86_64-apple-darwin` on Intel):
+
+```sh
+version=0.2.1
+target=aarch64-apple-darwin
+base=https://github.com/MikeRoss27/RevWeb/releases/download/v$version
+curl -fsSLO "$base/webrev-$version-$target.tar.gz"
+curl -fsSLO "$base/webrev-$version-$target.tar.gz.sha256"
+shasum -a 256 -c "webrev-$version-$target.tar.gz.sha256"
+tar -xzf "webrev-$version-$target.tar.gz"
+sh "webrev-$version-$target/scripts/install.sh"
+```
+
+Windows x64 (PowerShell):
+
+The `.sha256` file contains the expected hash and the archive name. The script
+below verifies it before extracting:
+
+```powershell
+$version = '0.2.1'
+$archive = "webrev-$version-x86_64-pc-windows-msvc.zip"
+$base = "https://github.com/MikeRoss27/RevWeb/releases/download/v$version"
+Invoke-WebRequest "$base/$archive" -OutFile $archive
+Invoke-WebRequest "$base/$archive.sha256" -OutFile "$archive.sha256"
+$expected = (Get-Content "$archive.sha256" -Raw).Trim().Split()[0]
+$actual = (Get-FileHash $archive -Algorithm SHA256).Hash
+if ($actual -ne $expected) { throw 'Checksum mismatch' }
+Expand-Archive $archive -DestinationPath . -Force
+.\webrev-$version-x86_64-pc-windows-msvc\scripts\install.ps1 -AddToPath
+```
+
+The installers verify both staged binaries against the bundle's `SHA256SUMS`
+and run their version checks before replacing either installed file. A checksum
+supplied with the archive verifies integrity; publisher identity requires a
+separate trust source. You can also run the binaries directly from `bin/` after
+verifying the archive.
+
+## Build from source
+
+From a checkout, use the installer for your platform. Both installers require
+Rust 1.89+, a C compiler and CMake.
 
 Windows PowerShell:
 
@@ -48,57 +175,6 @@ If the build succeeded earlier, install those binaries without rebuilding:
 ```sh
 sh scripts/install.sh --binary-dir ./target/release
 ```
-
-## Portable bundles (no Rust compiler)
-
-The `Portable bundles` GitHub Actions workflow builds Windows x64, Linux x64
-(Ubuntu 24.04 / glibc), macOS Intel and macOS Apple Silicon archives. You can
-run it manually to generate workflow artifacts. A version-tag push runs the
-Release workflow, which calls Portable bundles and prepares a draft release.
-
-Linux x86-64 prebuilt:
-
-```sh
-(
-  set -eu
-  version=0.2.1
-  work_dir=$(mktemp -d)
-  trap 'rm -r -- "$work_dir"' EXIT
-  cd "$work_dir"
-  bundle=webrev-$version-x86_64-unknown-linux-gnu
-  release_url=https://github.com/MikeRoss27/RevWeb/releases/download/v$version
-  curl -fsSLO "$release_url/$bundle.tar.gz"
-  curl -fsSLO "$release_url/$bundle.tar.gz.sha256"
-  sha256sum -c "$bundle.tar.gz.sha256"
-  tar -xzf "$bundle.tar.gz"
-  sh "$bundle/scripts/install.sh"
-)
-```
-
-Download the matching Windows or macOS archive from the same release, verify
-its SHA-256, extract it, and run the bundled installer.
-
-Each archive contains `bin/webrev`, `bin/webrev-tui` (with `.exe` on Windows),
-install scripts, this guide, the license and `SHA256SUMS`. An adjacent `.sha256`
-file covers the archive itself. Verify that outer checksum before extracting:
-
-```powershell
-Get-FileHash ./webrev-0.2.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256
-Get-Content ./webrev-0.2.1-x86_64-pc-windows-msvc.zip.sha256
-```
-
-```sh
-sha256sum -c webrev-0.2.1-x86_64-unknown-linux-gnu.tar.gz.sha256
-# macOS: shasum -a 256 -c <archive>.sha256
-```
-
-Extract the archive, enter its directory, then run the same install command
-above. The scripts detect `bin/` automatically. Keep the bundle's
-`SHA256SUMS` manifest alongside `bin/`. The installers verify both staged
-binaries against it and run their version checks before replacing either
-installed file. A checksum supplied with the archive verifies integrity.
-Publisher identity requires a separate trust source. You can also run the
-binaries directly from `bin/` after verifying the archive.
 
 For maintainers, package locally after a release build:
 

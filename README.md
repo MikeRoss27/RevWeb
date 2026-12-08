@@ -120,46 +120,134 @@ investigation and `--active` adds security probes. The TUI exposes all three mod
 
 ## Install
 
-### WebRev CLI and TUI
+The full toolkit is `webrev` plus `webrev-tui`. It provides `scan`, `static`,
+`dynamic`, `active`, `tui` and `report`. Prebuilt binaries need no Rust
+toolchain.
 
-The full toolkit: `webrev` and `webrev-tui`. This is the edition that provides
-`scan`, `static`, `dynamic`, `active`, `tui` and `report`.
-
-Linux x86-64 prebuilt:
+### Linux and macOS
 
 ```sh
-(
-  set -eu
-  version=0.2.1
-  work_dir=$(mktemp -d)
-  trap 'rm -r -- "$work_dir"' EXIT
-  cd "$work_dir"
-  bundle=webrev-$version-x86_64-unknown-linux-gnu
-  release_url=https://github.com/MikeRoss27/RevWeb/releases/download/v$version
-  curl -fsSLO "$release_url/$bundle.tar.gz"
-  curl -fsSLO "$release_url/$bundle.tar.gz.sha256"
-  sha256sum -c "$bundle.tar.gz.sha256"
-  tar -xzf "$bundle.tar.gz"
-  sh "$bundle/scripts/install.sh"
-)
+curl -fsSL https://github.com/MikeRoss27/RevWeb/releases/latest/download/install.sh | sh
 ```
 
-Windows and macOS: download the matching archive from the
-[v0.2.1 release](https://github.com/MikeRoss27/RevWeb/releases/tag/v0.2.1),
-verify its SHA-256, extract it, and run `scripts/install.ps1` or
-`scripts/install.sh`. See the [installation guide](docs/installation.md) for
-details.
+The installer downloads the latest CLI/TUI release, verifies its SHA-256, and
+installs `webrev` and `webrev-tui` in `~/.local/bin`. It prints the `PATH`
+line to add if that directory is not already in your shell path.
 
-After installation:
+Inspect the script before running it:
+
+```sh
+curl -fsSLO https://github.com/MikeRoss27/RevWeb/releases/latest/download/install.sh
+less install.sh
+sh install.sh
+```
+
+Pin a release or choose another directory:
+
+```sh
+curl -fsSL https://github.com/MikeRoss27/RevWeb/releases/download/v0.2.1/install.sh \
+  | sh -s -- --version 0.2.1 --install-dir "$HOME/.local/bin"
+```
+
+### Windows
+
+Open PowerShell and run:
+
+```powershell
+irm https://github.com/MikeRoss27/RevWeb/releases/latest/download/install.ps1 | iex
+```
+
+The installer downloads the latest CLI/TUI release, verifies its SHA-256,
+installs `webrev.exe` and `webrev-tui.exe` in `%USERPROFILE%\.cargo\bin`, and
+adds that directory to your user `PATH`. Open a new terminal afterwards.
+
+Inspect the script before running it:
+
+```powershell
+irm https://github.com/MikeRoss27/RevWeb/releases/latest/download/install.ps1 -OutFile install.ps1
+notepad install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Pin a release:
+
+```powershell
+$env:WEBREV_VERSION = '0.2.1'
+irm https://github.com/MikeRoss27/RevWeb/releases/download/v0.2.1/install.ps1 | iex
+```
+
+> The Windows binaries are not code-signed, so SmartScreen may warn. Verify the
+> SHA-256 shown by the installer, or use the manual steps below.
+
+### Manual installation
+
+Use these steps to verify the archive yourself, or when your platform is not
+covered by the installers.
+
+**Linux x86-64**
+
+```sh
+version=0.2.1
+target=x86_64-unknown-linux-gnu
+base=https://github.com/MikeRoss27/RevWeb/releases/download/v$version
+curl -fsSLO "$base/webrev-$version-$target.tar.gz"
+curl -fsSLO "$base/webrev-$version-$target.tar.gz.sha256"
+sha256sum -c "webrev-$version-$target.tar.gz.sha256"
+tar -xzf "webrev-$version-$target.tar.gz"
+sh "webrev-$version-$target/scripts/install.sh"
+```
+
+**macOS** (Apple Silicon; use `x86_64-apple-darwin` on Intel)
+
+```sh
+version=0.2.1
+target=aarch64-apple-darwin
+base=https://github.com/MikeRoss27/RevWeb/releases/download/v$version
+curl -fsSLO "$base/webrev-$version-$target.tar.gz"
+curl -fsSLO "$base/webrev-$version-$target.tar.gz.sha256"
+shasum -a 256 -c "webrev-$version-$target.tar.gz.sha256"
+tar -xzf "webrev-$version-$target.tar.gz"
+sh "webrev-$version-$target/scripts/install.sh"
+```
+
+**Windows x64** (PowerShell)
+
+The `.sha256` file contains the expected hash and the archive name. The script
+below verifies it before extracting:
+
+```powershell
+$version = '0.2.1'
+$archive = "webrev-$version-x86_64-pc-windows-msvc.zip"
+$base = "https://github.com/MikeRoss27/RevWeb/releases/download/v$version"
+Invoke-WebRequest "$base/$archive" -OutFile $archive
+Invoke-WebRequest "$base/$archive.sha256" -OutFile "$archive.sha256"
+$expected = (Get-Content "$archive.sha256" -Raw).Trim().Split()[0]
+$actual = (Get-FileHash $archive -Algorithm SHA256).Hash
+if ($actual -ne $expected) { throw 'Checksum mismatch' }
+Expand-Archive $archive -DestinationPath . -Force
+.\webrev-$version-x86_64-pc-windows-msvc\scripts\install.ps1 -AddToPath
+```
+
+### After installation
 
 ```sh
 webrev --version
 webrev scan --seed https://your-authorized-target.example/
 ```
 
-If `webrev` is not found, add `~/.local/bin` to `PATH`.
+If `webrev` is not found, add the install directory to `PATH`:
 
-#### Build from source
+```sh
+# Linux/macOS
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+```powershell
+# Windows
+$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+```
+
+### Build from source
 
 From a checkout, use the installer for your platform. Both installers require
 Rust 1.89+, a C compiler and CMake.

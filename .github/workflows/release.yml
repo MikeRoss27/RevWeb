@@ -52,16 +52,29 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: webrev-*
           merge-multiple: true
           path: dist
+      - name: Stage installers
+        run: |
+          install -m 755 scripts/install-release.sh dist/install.sh
+          install -m 644 scripts/install-release.ps1 dist/install.ps1
+          sh -n dist/install.sh
+          pwsh -NoProfile -Command '
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile("dist/install.ps1", [ref]$null, [ref]$errors)
+            if ($errors) { $errors | Out-String | Write-Error; exit 1 }
+          '
       - name: Aggregate checksums
         working-directory: dist
         run: |
           ls -l
-          sha256sum -- webrev-* > SHA256SUMS
+          sha256sum -- webrev-* install.sh install.ps1 > SHA256SUMS
           sha256sum -c SHA256SUMS
       # Build provenance attestations are not available for private repositories
       # on this plan; they switch on if the repository becomes public.
