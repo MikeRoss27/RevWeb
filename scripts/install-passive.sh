@@ -33,11 +33,10 @@ main() {
     mv -fT -- "$work_dir/webrev-passive" "$install_dir/webrev-passive"
     printf 'Installed %s\n' "$install_dir/webrev-passive"
 
-    alias_path="$install_dir/webrev"
-    if ! command -v webrev >/dev/null 2>&1 && [ ! -e "$alias_path" ] && [ ! -L "$alias_path" ]; then
-        if ln -sT -- webrev-passive "$alias_path"; then
-            printf 'Added %s as a shortcut to WebRev Passive.\n' "$alias_path"
-        fi
+    legacy_shortcut="$install_dir/webrev"
+    if [ -L "$legacy_shortcut" ] && [ "$(readlink -- "$legacy_shortcut")" = webrev-passive ]; then
+        rm -- "$legacy_shortcut"
+        printf 'Removed the legacy WebRev Passive shortcut %s\n' "$legacy_shortcut"
     fi
 
     case ":$PATH:" in
