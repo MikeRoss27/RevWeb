@@ -43,8 +43,8 @@ sh install.sh
 Pin a release or choose another directory:
 
 ```sh
-curl -fsSL https://github.com/MikeRoss27/RevWeb/releases/download/v0.2.1/install.sh \
-  | sh -s -- --version 0.2.1 --install-dir "$HOME/.local/bin"
+curl -fsSL https://github.com/MikeRoss27/RevWeb/releases/download/v0.2.2/install.sh \
+  | sh -s -- --version 0.2.2 --install-dir "$HOME/.local/bin"
 ```
 
 ### Windows
@@ -71,8 +71,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 Pin a release:
 
 ```powershell
-$env:WEBREV_VERSION = '0.2.1'
-irm https://github.com/MikeRoss27/RevWeb/releases/download/v0.2.1/install.ps1 | iex
+$env:WEBREV_VERSION = '0.2.2'
+irm https://github.com/MikeRoss27/RevWeb/releases/download/v0.2.2/install.ps1 | iex
 ```
 
 The Windows binaries are not code-signed, so SmartScreen may warn. Verify the
@@ -86,7 +86,7 @@ covered by the installers.
 Linux x86-64:
 
 ```sh
-version=0.2.1
+version=0.2.2
 target=x86_64-unknown-linux-gnu
 base=https://github.com/MikeRoss27/RevWeb/releases/download/v$version
 curl -fsSLO "$base/webrev-$version-$target.tar.gz"
@@ -99,7 +99,7 @@ sh "webrev-$version-$target/scripts/install.sh"
 macOS Apple Silicon (use `x86_64-apple-darwin` on Intel):
 
 ```sh
-version=0.2.1
+version=0.2.2
 target=aarch64-apple-darwin
 base=https://github.com/MikeRoss27/RevWeb/releases/download/v$version
 curl -fsSLO "$base/webrev-$version-$target.tar.gz"
@@ -115,7 +115,7 @@ The `.sha256` file contains the expected hash and the archive name. The script
 below verifies it before extracting:
 
 ```powershell
-$version = '0.2.1'
+$version = '0.2.2'
 $archive = "webrev-$version-x86_64-pc-windows-msvc.zip"
 $base = "https://github.com/MikeRoss27/RevWeb/releases/download/v$version"
 Invoke-WebRequest "$base/$archive" -OutFile $archive

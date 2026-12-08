@@ -4,13 +4,18 @@ All notable changes to webrev are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Reliability and
 benchmark history lives in [docs/changelog-reliability.md](docs/changelog-reliability.md).
 
-## [Unreleased]
+## [0.2.2] - 2026-12-09
 
 - Added standalone `install.sh` and `install.ps1` release assets with a
   one-line install for Linux, macOS and Windows, plus manual verification
-  steps.
-- Release drafts now include both installers.
+  steps. Release drafts now include both installers and their checksums.
 - Reworked the README and installation guide around the prebuilt installers.
+- Separated CLI progress from log output so log records stay on their own
+  lines.
+- Labelled interrupted console summaries as `SCAN INTERRUPTED` and included
+  the report path in write errors.
+- Honored `CARGO_TARGET_DIR` / `CARGO_BUILD_TARGET_DIR` in both source
+  installers and added a regression test.
 
 ## [0.2.1] - 2026-12-08
 
