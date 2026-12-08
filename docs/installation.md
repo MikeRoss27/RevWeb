@@ -68,9 +68,9 @@ sha256sum -c webrev-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
 Extract the archive, enter its directory, then run the same install command
-above. The scripts detect `bin/` automatically. On Unix, keep the bundle's
-`SHA256SUMS` manifest alongside `bin/`. The installer verifies both staged
-binaries against it and runs their version checks before replacing either
+above. The scripts detect `bin/` automatically. Keep the bundle's
+`SHA256SUMS` manifest alongside `bin/`. The installers verify both staged
+binaries against it and run their version checks before replacing either
 installed file. A checksum supplied with the archive verifies integrity.
 Publisher identity requires a separate trust source. You can also run the
 binaries directly from `bin/` after verifying the archive.

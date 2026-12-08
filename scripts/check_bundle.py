@@ -56,6 +56,9 @@ def main():
             assert digest(installed / name) == digest(bundle / 'bin' / name)
             subprocess.run([str(installed / name), '--version'], check=True)
         before = {name: digest(installed / name) for name in names}
+        # Exercise replacement of an existing installation on the native platform.
+        subprocess.run(command, capture_output=True, text=True, check=True)
+        assert before == {name: digest(installed / name) for name in names}
         # Corrupt the second source: neither existing destination may change.
         with (bundle / 'bin' / names[1]).open('ab') as binary:
             binary.write(b'checksum-test')
@@ -64,26 +67,28 @@ def main():
         assert 'Checksum mismatch' in result.stdout + result.stderr
         assert before == {name: digest(installed / name) for name in names}
 
-        if os.name != 'nt':
-            manifest = bundle / 'SHA256SUMS'
-            manifest.unlink()
-            result = subprocess.run(command, capture_output=True, text=True)
-            assert result.returncode != 0, 'bundle without manifest accepted'
-            assert 'Missing bundle checksum manifest' in result.stderr
-            assert before == {name: digest(installed / name) for name in names}
+        manifest = bundle / 'SHA256SUMS'
+        manifest.unlink()
+        result = subprocess.run(command, capture_output=True, text=True)
+        assert result.returncode != 0, 'bundle without manifest accepted'
+        assert 'Missing bundle checksum manifest' in result.stderr
+        assert before == {name: digest(installed / name) for name in names}
 
-            # A matching checksum cannot guarantee that a binary starts on this host.
-            tui = bundle / 'bin' / names[1]
+        # A matching checksum cannot guarantee that a binary starts on this host.
+        tui = bundle / 'bin' / names[1]
+        if os.name == 'nt':
+            tui.write_bytes(b'Not a Windows executable')
+        else:
             tui.write_text('#!/bin/sh\nexit 99\n', encoding='ascii')
-            manifest.write_text(
-                ''.join(f'{digest(bundle / "bin" / name)}  bin/{name}\n' for name in names),
-                encoding='ascii',
-            )
-            result = subprocess.run(command, capture_output=True, text=True)
-            assert result.returncode != 0, 'broken executable accepted'
-            assert 'Version check failed: webrev-tui' in result.stderr
-            assert before == {name: digest(installed / name) for name in names}
-            assert not list(installed.glob('.webrev-install.*')), 'staged binaries were left behind'
+        manifest.write_text(
+            ''.join(f'{digest(bundle / "bin" / name)}  bin/{name}\n' for name in names),
+            encoding='ascii',
+        )
+        result = subprocess.run(command, capture_output=True, text=True)
+        assert result.returncode != 0, 'broken executable accepted'
+        assert 'Version check failed: webrev-tui' in result.stderr
+        assert before == {name: digest(installed / name) for name in names}
+        assert not list(installed.glob('.webrev-install.*')), 'staged binaries were left behind'
 
     print('Native bundle: install/version/hash checks passed; invalid input rejected before replacement.')
 

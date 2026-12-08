@@ -3888,7 +3888,7 @@ dependencies = [
 
 [[package]]
 name = "webrev-browser"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chromiumoxide",
  "futures",
@@ -3904,7 +3904,7 @@ dependencies = [
 
 [[package]]
 name = "webrev-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3929,7 +3929,7 @@ dependencies = [
 
 [[package]]
 name = "webrev-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hex",
  "hmac",
@@ -3946,7 +3946,7 @@ dependencies = [
 
 [[package]]
 name = "webrev-extract"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lol_html",
  "regex",
@@ -3960,7 +3960,7 @@ dependencies = [
 
 [[package]]
 name = "webrev-pipeline"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3985,7 +3985,7 @@ dependencies = [
 
 [[package]]
 name = "webrev-report"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3994,7 +3994,7 @@ dependencies = [
 
 [[package]]
 name = "webrev-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -4004,7 +4004,7 @@ dependencies = [
 
 [[package]]
 name = "webrev-tui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
