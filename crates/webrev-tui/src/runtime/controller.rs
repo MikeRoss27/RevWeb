@@ -301,16 +301,22 @@ mod redaction_tests {
         let mission = Mission::new("graph", Scope::new(vec!["app.test".into()], vec![]), vec![]);
         let storage = Arc::new(InMemoryStorage::new());
         storage.create_session(&mission).await.unwrap();
-        let token = "dummy-credential-for-graph";
-        let endpoint = Endpoint::new(
-            format!("https://app.test/api?token={token}"),
-            Method::Get,
-            Source::Browser,
-        );
-        let finding = Finding::from_endpoint(mission.id, &endpoint, Confidence::High);
-        record_dynamic_finding(storage.as_ref(), &mission, &finding)
-            .await
-            .unwrap();
+        let page = "https://app.test/dashboard";
+        for token in ["dummy-credential-a", "dummy-credential-b"] {
+            let endpoint = Endpoint::new(
+                format!("https://app.test/api/users/42?token={token}"),
+                Method::Get,
+                Source::Browser,
+            );
+            let mut finding = Finding::from_endpoint(mission.id, &endpoint, Confidence::High);
+            finding.add_provenance(webrev_core::Provenance::new(
+                Source::Browser,
+                Some(page.into()),
+            ));
+            record_dynamic_finding(storage.as_ref(), &mission, &finding)
+                .await
+                .unwrap();
+        }
         let controller = Controller {
             mission: Arc::new(mission),
             opsec: Arc::new(OpsecConfig::default()),
@@ -325,10 +331,21 @@ mod redaction_tests {
         let UiEvent::GraphUpdated(graph) = rx.try_recv().unwrap() else {
             panic!("expected graph before scan completion");
         };
-        let node = graph.nodes().values().next().unwrap();
-        assert_eq!(node.confidence, Some(EndpointConfidence::Observed));
-        assert!(node.label.starts_with("GET https://app.test/api"));
-        assert!(!node.label.contains(token));
+        let targets: Vec<_> = graph
+            .edges()
+            .iter()
+            .filter(|(_, _, relation)| *relation == "requests")
+            .map(|(from, to, _)| {
+                assert_eq!(graph.nodes()[from].label, page);
+                &graph.nodes()[to]
+            })
+            .collect();
+        assert_eq!(targets.len(), 2);
+        for node in targets {
+            assert_eq!(node.confidence, Some(EndpointConfidence::Observed));
+            assert!(node.label.starts_with("GET https://app.test/api/users/42"));
+            assert!(!node.label.contains("dummy-credential"));
+        }
         assert!(matches!(rx.try_recv().unwrap(), UiEvent::ScanFinished(_)));
     }
 

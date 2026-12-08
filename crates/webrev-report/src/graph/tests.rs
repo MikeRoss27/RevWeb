@@ -100,7 +100,7 @@ fn relation_graph_redacts_keys_and_labels_without_dropping_provenance() {
         .find(|(_, _, relation)| *relation == "loads")
         .unwrap();
     assert_eq!(graph.nodes()[page].kind, "document");
-    assert_eq!(graph.nodes()[resource].kind, "resource");
+    assert_eq!(graph.nodes()[resource].kind, "script");
     assert!(!format!("{:?}", report.relation_graph(opts(ReportFormat::Dot))).contains(token));
 }
 
@@ -132,8 +132,8 @@ fn structural_crawl_relations_are_exported() {
     let script = Finding::new(
         sid,
         FindingKind::Script,
-        Some("/app.js".into()),
-        "/app.js",
+        Some("https://x.test/app.js".into()),
+        "https://x.test/app.js",
         Confidence::High,
         Provenance::new(Source::Html, Some(page.into())),
     );
@@ -165,18 +165,15 @@ fn structural_crawl_relations_are_exported() {
     let graph = report.relation_graph(opts(ReportFormat::Dot));
 
     let doc = component_key(page);
-    let app_js = resource_key("/app.js");
+    let app_js = component_key("https://x.test/app.js");
     let about = resource_key("/about");
     let app_js_map = resource_key("/app.js.map");
-    let script_as_doc = component_key("https://x.test/app.js");
 
     assert!(graph
         .edges
         .contains(&(doc.clone(), app_js.clone(), "loads")));
     assert!(graph.edges.contains(&(doc, about, "links_to")));
-    assert!(graph
-        .edges
-        .contains(&(script_as_doc, app_js_map, "maps_to")));
+    assert!(graph.edges.contains(&(app_js, app_js_map, "maps_to")));
     // A bare relative href ("contact") is never guessed at: no edge, no
     // fabricated resource node, since this layer does not re-resolve
     // URLs the crawler already resolved and discarded.
@@ -338,7 +335,7 @@ fn browser_edges_reuse_exact_http_and_websocket_endpoints() {
         .contains(&(page_key.clone(), http_key, "requests")));
     assert!(graph.edges().contains(&(
         page_key.clone(),
-        resource_key("https://x.test/app.js"),
+        component_key("https://x.test/app.js"),
         "loads",
     )));
     assert!(graph.edges().contains(&(

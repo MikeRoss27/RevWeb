@@ -128,9 +128,8 @@ fn graph_navigation_follows_relations_and_restores_the_filtered_selection() {
     assert!(render_text(&mut app).contains("→ reveals"));
 
     app.toggle_detail();
-    app.scroll_down();
     assert!(render_text(&mut app).contains("▶ → links_to"));
-    app.scroll_to_top();
+    app.scroll_down();
     assert!(render_text(&mut app).contains("▶ → reveals"));
     app.toggle_detail();
     assert_eq!(
@@ -150,6 +149,14 @@ fn graph_navigation_follows_relations_and_restores_the_filtered_selection() {
     assert!(app.graph.details_focused);
     assert_eq!(app.filter, "/api/USERS");
     assert!(render_text(&mut app).contains("▶ ← reveals"));
+
+    app.toggle_detail();
+    assert!(app.filter.is_empty());
+    app.select_tab(Tab::Endpoints);
+    assert_eq!(app.filter, "/api/USERS");
+    app.select_tab(Tab::Graph);
+    assert_eq!(app.visible_items().len(), 1);
+    assert!(!app.graph_can_go_back());
 }
 
 #[test]

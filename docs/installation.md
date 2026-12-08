@@ -47,10 +47,11 @@ sh scripts/install.sh --binary-dir ./target/release
 ## Portable bundles (no Rust compiler)
 
 The `Portable bundles` GitHub Actions workflow builds Windows x64, Linux x64
-(Ubuntu 24.04 / glibc), macOS Intel and macOS Apple Silicon archives. Run it
-manually, or push a version tag to generate downloadable workflow artifacts.
-This workflow prepares artifacts; it does not publish a GitHub Release. Only
-the local Windows and Linux (x86_64) bundles have been validated in the development workspace.
+(Ubuntu 24.04 / glibc), macOS Intel and macOS Apple Silicon archives. You can
+run it manually to generate workflow artifacts. A version-tag push runs the
+Release workflow, which calls Portable bundles and prepares a draft release.
+The published Linux bundle has a version-pinned curl command in the
+[README](../README.md#linux-x86-64-prebuilt).
 
 Each archive contains `bin/webrev`, `bin/webrev-tui` (with `.exe` on Windows),
 install scripts, this guide, the license and `SHA256SUMS`. An adjacent `.sha256`
@@ -67,9 +68,12 @@ sha256sum -c webrev-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
 Extract the archive, enter its directory, then run the same install command
-above. The scripts detect `bin/` automatically and verify both binary checksums
-before replacing an installation. Checksums detect corruption, not publisher
-identity. You can also run the binaries directly from `bin/`.
+above. The scripts detect `bin/` automatically. On Unix, keep the bundle's
+`SHA256SUMS` manifest alongside `bin/`. The installer verifies both staged
+binaries against it and runs their version checks before replacing either
+installed file. A checksum supplied with the archive verifies integrity.
+Publisher identity requires a separate trust source. You can also run the
+binaries directly from `bin/` after verifying the archive.
 
 For maintainers, package locally after a release build:
 

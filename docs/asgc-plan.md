@@ -117,8 +117,9 @@ typé en parallèle du graphe de relations déjà exporté par `webrev-report`
 - Nouvelles relations `loads` (page → script), `links_to` (page → page),
   `maps_to` (script → source map) — dérivées des findings déjà collectés
   par `html.rs`/`sourcemaps.rs`, sans nouvelle passe de découverte ni
-  nouveau stage pipeline. C'est une lecture directe de la provenance que
-  webrev enregistre déjà, pas un second système.
+  nouveau stage pipeline. Une cible HTTP(S) absolue réutilise le nœud
+  du composant quand la même URL figure dans la provenance, ce qui permet
+  de continuer la navigation depuis la ressource chargée.
 - Bornes `MAX_GRAPH_NODES`/`MAX_GRAPH_EDGES` (5 000 / 20 000) : au-delà, le
   graphe est marqué `truncated` plutôt que de grossir sans limite, visible
   dans le DOT (`// truncated: true`) et le GraphML

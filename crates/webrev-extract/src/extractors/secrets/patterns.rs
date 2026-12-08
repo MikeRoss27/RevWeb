@@ -73,14 +73,13 @@ pub(super) fn compile() -> Patterns {
         ),
         Confidence::Medium,
     );
-    // Same keyword set as `webrev_core::security::sanitize`'s
-    // `credential_values`, so detection and redaction agree on what counts as
-    // a credential name. Require a whole name to exclude benign identifiers
-    // such as `themeToken` and `color-token`. Group 1 captures the separator
-    // so callers can restrict matches to plain assignments (`:`/`=`).
-    let short_named = compile(
-        r#"(?i)(?:^|[^\w$-])(?:password|passwd|passphrase|pwd|secret|api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|private[_-]?key|session[_-]?id|sessid|sid|bearer|token)["']?\s*(:|==?=?|!==?)\s*["']([^\s"']{1,15})["']"#,
-    );
+    // Quoted property names must match in full. An unquoted member such as
+    // `config.accessToken` can still match after the dot. Group 1 captures
+    // the separator so callers can restrict matches to plain assignments.
+    let name = r"(?:password|passwd|passphrase|pwd|secret|api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|private[_-]?key|session[_-]?id|sessid|sid|bearer|token)";
+    let short_named = compile(&format!(
+        r#"(?i)(?:^|[^\w$-])(?:{name}|"{name}"|'{name}')\s*(:|==?=?|!==?)\s*["']([^\s"']{{1,15}})["']"#
+    ));
     // Includes backtick so template-literal secrets
     // (`` const k = `sk_live_...`; ``), common in bundled JS, aren't
     // silently missed by the entropy fallback.

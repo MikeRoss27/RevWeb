@@ -192,6 +192,7 @@ fn short_secrets_under_a_credential_name_are_flagged() {
     for (js, expected) in [
         (r#"const password = "abc";"#, "abc"),
         (r#"{"sid": "4242"}"#, "4242"),
+        ("{'token': '9ac1'}", "9ac1"),
         (r"api_key: '7f3a'", "7f3a"),
         (r"config.accessToken = '9ba2'", "9ba2"),
     ] {
@@ -224,7 +225,8 @@ fn short_values_on_noncredential_identifier_suffixes_are_ignored() {
     let findings = run(r#"const themeToken = "primary";
            const panelsid = "menu";
            const $token = "selected";
-           const vars = { "color-token": "accent", "helpSecret": "hint" };"#);
+           const vars = { "color-token": "accent", "helpSecret": "hint",
+                          "theme.token": "dark", 'theme.secret': 'dark' };"#);
     assert_eq!(findings.len(), 0, "benign suffixed identifiers");
 }
 

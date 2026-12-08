@@ -192,6 +192,7 @@ impl App {
 
     pub(crate) fn after_filter_change(&mut self) {
         if self.tab == Tab::Graph {
+            self.graph.history.clear();
             self.select_first_graph_node();
             return;
         }
@@ -202,7 +203,7 @@ impl App {
     /// Switch tabs. Graph starts at the first node, while live lists follow the newest item.
     pub fn select_tab(&mut self, tab: Tab) {
         if self.tab == Tab::Graph {
-            self.graph.history.clear();
+            self.reset_graph_navigation();
         }
         self.tab = tab;
         if tab == Tab::Graph {

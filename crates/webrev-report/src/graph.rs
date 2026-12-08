@@ -273,9 +273,13 @@ fn add_resource_edge(graph: &mut RelationGraph, finding: &Finding, relation: &'s
     let Some(target) = target_ref(finding) else {
         return;
     };
-    let resource = resource_key(target);
-    graph.node(resource.clone(), "resource", target.to_owned(), None, None);
-    link_component(graph, finding, &resource, relation);
+    let (key, kind) = if target.starts_with("http://") || target.starts_with("https://") {
+        (component_key(target), component_kind(target))
+    } else {
+        (resource_key(target), "resource")
+    };
+    graph.node(key.clone(), kind, target.to_owned(), None, None);
+    link_component(graph, finding, &key, relation);
 }
 
 /// Record `relation` from every location `finding` carries provenance to,

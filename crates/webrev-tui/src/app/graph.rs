@@ -23,6 +23,7 @@ pub(super) struct GraphPosition {
 
 impl App {
     pub(super) fn set_graph(&mut self, report: RelationGraph) {
+        self.reset_graph_navigation();
         let (node_ids, rows) = report
             .nodes()
             .iter()
@@ -77,6 +78,13 @@ impl App {
                     }
                 })
         })
+    }
+
+    pub(super) fn reset_graph_navigation(&mut self) {
+        if let Some(position) = self.graph.history.first() {
+            self.filter.clone_from(&position.filter);
+        }
+        self.graph.history.clear();
     }
 
     pub(super) fn reset_graph_relations(&mut self) {

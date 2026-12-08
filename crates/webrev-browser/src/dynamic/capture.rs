@@ -290,15 +290,55 @@ impl EndpointFindings {
             .entry((url.to_owned(), method))
             .or_insert_with(|| {
                 let endpoint = Endpoint::new(url, method, Source::Browser);
-                let mut finding = Finding::from_endpoint(session, &endpoint, confidence);
-                if primary.is_some() {
-                    let provenance = Provenance::new(Source::Browser, primary);
-                    finding.provenance = provenance.clone();
-                    finding.provenances = vec![provenance];
-                }
-                self.findings.push(finding);
+                self.findings
+                    .push(Finding::from_endpoint(session, &endpoint, confidence));
                 self.findings.len() - 1
             });
-        &mut self.findings[*position]
+        let finding = &mut self.findings[*position];
+        if let Some(location) = primary {
+            let provenance = Provenance::new(Source::Browser, Some(location));
+            if finding.provenance.location.is_none() {
+                finding.provenance = provenance.clone();
+                finding.provenances.retain(|proof| proof.location.is_some());
+            }
+            finding.add_provenance(provenance);
+        }
+        finding
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_requests_retain_each_distinct_click() {
+        let session = SessionId::new();
+        let mut endpoints = EndpointFindings::default();
+        for click in [
+            None,
+            Some("click: First"),
+            Some("click: Second"),
+            Some("click: First"),
+        ] {
+            endpoints.insert(
+                session,
+                "https://app.test/data",
+                Method::Get,
+                Confidence::High,
+                click.map(str::to_owned),
+            );
+        }
+
+        let [finding] = endpoints.findings.as_slice() else {
+            panic!("expected one endpoint finding");
+        };
+        assert_eq!(finding.provenance.location.as_deref(), Some("click: First"));
+        let locations: Vec<_> = finding
+            .provenances
+            .iter()
+            .map(|proof| proof.location.as_deref())
+            .collect();
+        assert_eq!(locations, [Some("click: First"), Some("click: Second")]);
     }
 }
