@@ -120,16 +120,17 @@ investigation and `--active` adds security probes. The TUI exposes all three mod
 
 ## Install
 
-### WebRev Passive 0.2.1
+### WebRev Passive 0.2.2
 
-**Linux x86-64** · Installs `webrev-passive` in `~/.local/bin`.
+**Linux x86-64** · Installs `webrev-passive` in `~/.local/bin` and adds a
+`webrev` shortcut when that command name is free.
 
 ```sh
-curl -fsSLo install.sh https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.1/install.sh && sh install.sh
+curl -fsSLo install.sh https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.2/install.sh && sh install.sh
 ```
 
 **Windows x64** · Download and extract the ZIP, then run `webrev-passive.exe`.
-[Windows ZIP](https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.1/webrev-passive-0.2.1-x86_64-pc-windows-msvc.zip)
+[Windows ZIP](https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.2/webrev-passive-0.2.2-x86_64-pc-windows-msvc.zip)
 
 Run `webrev-passive index.html > report.json`. [Passive edition guide](docs/passive.md)
 

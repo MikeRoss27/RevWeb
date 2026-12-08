@@ -32,9 +32,17 @@ main() {
     fi
     mv -fT -- "$work_dir/webrev-passive" "$install_dir/webrev-passive"
     printf 'Installed %s\n' "$install_dir/webrev-passive"
+
+    alias_path="$install_dir/webrev"
+    if ! command -v webrev >/dev/null 2>&1 && [ ! -e "$alias_path" ] && [ ! -L "$alias_path" ]; then
+        if ln -sT -- webrev-passive "$alias_path"; then
+            printf 'Added %s as a shortcut to WebRev Passive.\n' "$alias_path"
+        fi
+    fi
+
     case ":$PATH:" in
-        *":$install_dir:"*) ;;
-        *) printf 'Add %s to PATH to run webrev-passive by name.\n' "$install_dir" ;;
+        *":$install_dir:"*) printf 'Run webrev-passive -h for help.\n' ;;
+        *) printf 'Run "%s/webrev-passive" -h or add %s to PATH.\n' "$install_dir" "$install_dir" ;;
     esac
 }
 
