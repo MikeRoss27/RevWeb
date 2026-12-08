@@ -11,24 +11,36 @@ detected secret plaintext and applies credential masking to finding fields.
 Review reports before sharing them because they can still contain private
 paths or other source data.
 
-## Use
+## Install
 
-The release supplies the `webrev-passive` executable for Linux x86-64 with
-glibc. Download and verify the archive in an empty directory.
-[Passive release](https://github.com/MikeRoss27/RevWeb/releases/tag/passive-v0.2.0)
+### Linux x86-64
+
+The installer verifies the pinned archive checksum before replacing the
+executable in `~/.local/bin`. Set `WEBREV_INSTALL_DIR` to choose another
+directory.
 
 ```sh
-(
-  set -eu
-  release=https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.0
-  curl -q --proto '=https' --proto-redir '=https' -fsSLO \
-    "$release/webrev-passive-0.2.0-x86_64-unknown-linux-gnu.tar.gz"
-  curl -q --proto '=https' --proto-redir '=https' -fsSLO "$release/SHA256SUMS"
-  sha256sum -c SHA256SUMS
-  tar -xzf webrev-passive-0.2.0-x86_64-unknown-linux-gnu.tar.gz
-  ./webrev-passive --version
-  ./webrev-passive ./index.html ./app.js > report.json
-)
+curl -fsSLo install.sh https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.0/install.sh && sh install.sh
+```
+
+For manual installation, download the Linux archive and `SHA256SUMS` to
+the same directory and verify them before extracting. [Release files](https://github.com/MikeRoss27/RevWeb/releases/tag/passive-v0.2.0)
+
+```sh
+sha256sum -c SHA256SUMS && tar -xzf webrev-passive-0.2.0-x86_64-unknown-linux-gnu.tar.gz
+```
+
+### Windows x64
+
+Download the Windows ZIP and its `.sha256` file from the release. Compare
+the value from `Get-FileHash -Algorithm SHA256 <zip-file>` to the downloaded
+checksum, then extract the ZIP. Run `.\webrev-passive.exe --version` in the
+extracted directory.
+
+## Use
+
+```sh
+webrev-passive ./index.html ./app.js > report.json
 ```
 
 The source archive attached to the tag contains a standalone Cargo workspace.
