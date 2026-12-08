@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = ["crates/webrev-core", "crates/webrev-extract", "crates/webrev-report", "crates/webrev-passive"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+authors = ["webrev contributors"]
+
+[workspace.dependencies]
+webrev-core = { path = "crates/webrev-core" }
+webrev-extract = { path = "crates/webrev-extract" }
+webrev-report = { path = "crates/webrev-report" }
+thiserror = "2.0.21"
+anyhow = "1.0.104"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+uuid = { version = "1.28.0", features = ["v4", "serde"] }
+hex = "0.4.3"
+ipnet = "2.12.2"
+regex = "1.13.1"
+lol_html = "3.0.1"
+swc_core = { version = "85.1.1", features = ["ecma_parser", "ecma_ast", "ecma_visit", "common"] }
+hmac = "0.13.0"
+sha2 = "0.11.0"
+rand = "0.10.3"
+clap = { version = "4.6.7", features = ["derive", "env"] }
+
+[profile.release]
+lto = "thin"
+strip = true
