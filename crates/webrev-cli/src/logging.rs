@@ -51,7 +51,7 @@ pub fn init() {
     let allow_unsafe = std::env::var(UNSAFE_ENV).is_ok_and(|v| v == "1");
     let _ = fmt()
         .with_env_filter(build_filter(rust_log.as_deref(), allow_unsafe))
-        .with_writer(std::io::stderr)
+        .with_writer(crate::progress::stderr_line)
         .try_init();
 }
 

@@ -99,7 +99,7 @@ async fn run_scan(args: ScanAllArgs) -> anyhow::Result<SessionReport> {
     let findings = storage.findings_by_session(mission.id).await?;
     let endpoints = storage.endpoints_by_session(mission.id).await?;
     let report = SessionReport::build((*mission).clone(), findings, endpoints);
-    let opts = super::output::ShowOpts::from_args(&scan);
+    let opts = super::output::ShowOpts::from_args(&scan, cancel.is_cancelled());
     if no_report {
         super::output::show(&report, opts)?;
         note!("done. in-memory session discarded; no report written.");
@@ -121,7 +121,7 @@ async fn run_scan(args: ScanAllArgs) -> anyhow::Result<SessionReport> {
         super::report::write_stdout(&rendered)?;
         return Ok(report);
     }
-    std::fs::write(&scan.report, &rendered)?;
+    super::report::write_file(&scan.report, &rendered)?;
     note!("report written to {}", scan.report.display());
     super::warn_if_raw(scan.redact);
     if format == Format::Json {

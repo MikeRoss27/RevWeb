@@ -30,8 +30,13 @@ if [ -z "$binary_dir" ]; then
         rustc --version | awk '{split($2,v,"."); exit !(v[1]>1 || (v[1]==1 && v[2]>=89))}' || {
             echo 'Rust 1.89+ required. Run rustup update stable.' >&2; exit 1;
         }
-        (cd "$project_root" && cargo build --release --locked --package webrev-cli --package webrev-tui)
-        binary_dir="$project_root/target/release"
+        target_dir=${CARGO_TARGET_DIR:-${CARGO_BUILD_TARGET_DIR:-target}}
+        case "$target_dir" in
+            /*) ;;
+            *) target_dir="$project_root/$target_dir" ;;
+        esac
+        (cd "$project_root" && cargo build --release --locked --target-dir "$target_dir" --package webrev-cli --package webrev-tui)
+        binary_dir="$target_dir/release"
     fi
 fi
 binary_dir=$(CDPATH='' cd -- "$binary_dir" && pwd)

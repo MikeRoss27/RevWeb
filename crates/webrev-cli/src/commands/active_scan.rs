@@ -7,6 +7,7 @@
 use super::{build_mission, write_session_report};
 use crate::cli::ScanArgs;
 use crate::progress::{note, Progress};
+use std::io::Write as _;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use webrev_core::{Endpoint, Finding, Method, Mission, OpsecConfig, Source};
@@ -27,14 +28,15 @@ pub async fn run(args: ScanArgs) -> anyhow::Result<()> {
         .map(|s| Endpoint::new(s.clone(), Method::Get, Source::Html))
         .collect();
 
-    let findings = run_pass(&opsec, &mission, &endpoints, CancellationToken::new()).await?;
+    let cancel = CancellationToken::new();
+    let findings = run_pass(&opsec, &mission, &endpoints, cancel.clone()).await?;
 
     for finding in &findings {
         storage.insert_finding(finding).await?;
     }
 
     note!("active findings stored: {}", findings.len());
-    write_session_report(&mission, storage.as_ref(), &args).await?;
+    write_session_report(&mission, storage.as_ref(), &args, cancel.is_cancelled()).await?;
     Ok(())
 }
 
@@ -52,7 +54,10 @@ pub(super) async fn run_pass(
         result = &mut scan => result,
         signal = tokio::signal::ctrl_c() => {
             if signal.is_ok() {
-                eprintln!("active scan interrupted; preserving findings and coverage");
+                let _ = writeln!(
+                    crate::progress::stderr_line(),
+                    "active scan interrupted; preserving findings and coverage"
+                );
                 cancel.cancel();
             }
             scan.await

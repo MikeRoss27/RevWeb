@@ -55,6 +55,21 @@ pub fn resolve(arg: ProgressArg, quiet: bool, stderr_tty: bool, dumb: bool) -> M
 }
 
 static CONFIG: OnceLock<(ProgressArg, bool)> = OnceLock::new();
+// Read and changed only while holding the stderr lock.
+static LIVE_LINE_DRAWN: AtomicBool = AtomicBool::new(false);
+
+/// Start a persistent stderr line without overwriting the live progress line.
+pub(crate) fn stderr_line() -> std::io::StderrLock<'static> {
+    let mut err = std::io::stderr().lock();
+    clear_live_line(&mut err);
+    err
+}
+
+fn clear_live_line(err: &mut impl Write) {
+    if LIVE_LINE_DRAWN.swap(false, Ordering::Relaxed) {
+        let _ = write!(err, "\r\x1b[2K");
+    }
+}
 
 /// Record `--progress` / `--quiet` once at startup.
 pub fn init(arg: ProgressArg, quiet: bool) {
@@ -70,7 +85,8 @@ pub fn quiet() -> bool {
 macro_rules! note {
     ($($arg:tt)*) => {
         if !$crate::progress::quiet() {
-            eprintln!($($arg)*);
+            use std::io::Write as _;
+            let _ = writeln!($crate::progress::stderr_line(), $($arg)*);
         }
     };
 }
@@ -97,7 +113,7 @@ struct Inner {
     start: Instant,
     color: ColorMode,
     state: Mutex<State>,
-    drawn: AtomicBool,
+    closed: AtomicBool,
 }
 
 const ASCII_SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
@@ -235,16 +251,21 @@ impl Inner {
         };
         let reset = if paint.is_empty() { "" } else { "\x1b[0m" };
         let mut err = std::io::stderr().lock();
+        if self.closed.load(Ordering::Relaxed) {
+            return;
+        }
         let _ = write!(err, "\r\x1b[2K{paint}{spinner}{reset} {line}");
         let _ = err.flush();
-        self.drawn.store(true, Ordering::Relaxed);
+        LIVE_LINE_DRAWN.store(true, Ordering::Relaxed);
     }
 
     fn clear(&self) {
-        if self.drawn.swap(false, Ordering::Relaxed) {
+        if self.mode == Mode::Live {
             let mut err = std::io::stderr().lock();
-            let _ = write!(err, "\r\x1b[2K");
-            let _ = err.flush();
+            if !self.closed.swap(true, Ordering::Relaxed) {
+                clear_live_line(&mut err);
+                let _ = err.flush();
+            }
         }
     }
 }
@@ -269,7 +290,7 @@ impl Progress {
             start: Instant::now(),
             color,
             state: Mutex::new(State::default()),
-            drawn: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
         });
         let ticker = (mode == Mode::Live).then(|| {
             let inner = Arc::clone(&inner);
