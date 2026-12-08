@@ -224,7 +224,7 @@ Invoke-WebRequest "$base/$archive.sha256" -OutFile "$archive.sha256"
 $expected = (Get-Content "$archive.sha256" -Raw).Trim().Split()[0]
 $actual = (Get-FileHash $archive -Algorithm SHA256).Hash
 if ($actual -ne $expected) { throw 'Checksum mismatch' }
-Expand-Archive $archive -DestinationPath .
+Expand-Archive $archive -DestinationPath . -Force
 .\webrev-$version-x86_64-pc-windows-msvc\scripts\install.ps1 -AddToPath
 ```
 
