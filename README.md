@@ -130,7 +130,7 @@ Linux x86-64 prebuilt:
 ```sh
 (
   set -eu
-  version=0.2.0   # set 0.1.0 to pin the first public release
+  version=0.2.1
   work_dir=$(mktemp -d)
   trap 'rm -r -- "$work_dir"' EXIT
   cd "$work_dir"
@@ -145,7 +145,7 @@ Linux x86-64 prebuilt:
 ```
 
 Windows and macOS: download the matching archive from the
-[v0.2.0 release](https://github.com/MikeRoss27/RevWeb/releases/tag/v0.2.0),
+[v0.2.1 release](https://github.com/MikeRoss27/RevWeb/releases/tag/v0.2.1),
 verify its SHA-256, extract it, and run `scripts/install.ps1` or
 `scripts/install.sh`. See the [installation guide](docs/installation.md) for
 details.
@@ -188,7 +188,7 @@ files. It is **not** the scanner: it does not install `webrev`, has no crawler,
 browser, probe engine or network client, and does not accept `scan` or `--seed`.
 
 The latest published passive binary is
-[passive-v0.2.1](https://github.com/MikeRoss27/RevWeb/releases/tag/passive-v0.2.1).
+[passive-v0.2.0](https://github.com/MikeRoss27/RevWeb/releases/tag/passive-v0.2.0).
 See [docs/passive.md](docs/passive.md).
 
 ## Quick start
@@ -202,7 +202,7 @@ $ webrev scan --seed https://app.example.com/
   ████     ▄▄▄▄▄▄▄▄   ██ ▄▄ ██ ██▄▄██ ██  ██ ██▀    ██▄▄██ ▀█▄  ▄█▀
   ████     ████████   ██▄██▄██ ██  ▄▄ ██  ██ ██     ██  ▄▄  ▀█▄▄█▀
   ████     ▀▀▀▀████    ▀▀  ▀▀   ▀▀▀▀  ▀▀▀▀▀  ▀▀      ▀▀▀▀     ▀▀
-  ████         ████   web security toolkit · v0.2.0
+  ████         ████   web security toolkit · v0.2.1
   ████         ████   authorized targets only
 ```
 

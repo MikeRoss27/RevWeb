@@ -61,7 +61,7 @@ Linux x86-64 prebuilt:
 ```sh
 (
   set -eu
-  version=0.2.0   # set 0.1.0 to pin the first public release
+  version=0.2.1
   work_dir=$(mktemp -d)
   trap 'rm -r -- "$work_dir"' EXIT
   cd "$work_dir"
@@ -83,12 +83,12 @@ install scripts, this guide, the license and `SHA256SUMS`. An adjacent `.sha256`
 file covers the archive itself. Verify that outer checksum before extracting:
 
 ```powershell
-Get-FileHash ./webrev-0.2.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
-Get-Content ./webrev-0.2.0-x86_64-pc-windows-msvc.zip.sha256
+Get-FileHash ./webrev-0.2.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+Get-Content ./webrev-0.2.1-x86_64-pc-windows-msvc.zip.sha256
 ```
 
 ```sh
-sha256sum -c webrev-0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c webrev-0.2.1-x86_64-unknown-linux-gnu.tar.gz.sha256
 # macOS: shasum -a 256 -c <archive>.sha256
 ```
 
