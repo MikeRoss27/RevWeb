@@ -27,7 +27,7 @@ est algorithmiquement intéressante.
 | Preuve | Jamais de verdict de vulnérabilité sans évidence reproductible (diff de réponse, pas un simple statut accepté) |
 | Budgets | Bornés en requêtes, mémoire, concurrence, profondeur ; un algorithme peut *répartir* un budget, jamais l'*augmenter* |
 | Navigateur | Pas d'action destructrice par défaut (déjà imposé par `webrev-pipeline/src/active/destructive.rs`) |
-| Secrets | Masqués par défaut, jamais dans les logs |
+| Secrets | Libellés du graphe TUI masqués. Les exports contiennent les valeurs brutes par défaut. L’option `--redact` applique les règles de masquage des rapports. |
 | LLM / scanners externes | Aucun requis |
 
 ## 2. Méthode : baseline avant tout changement
@@ -79,31 +79,18 @@ Voir [le protocole et les résultats bruts](../benchmarks/performance/2026-12-02
 
 ### 3.1 Frontière de priorité (scheduler)
 
-Remplacer progressivement le parcours BFS par vagues par une frontière
-`BinaryHeap` priorisée, **sans dépendance externe** et sans toucher à
-`PipelineItem`/`Stage` :
+Le module [`scheduler.rs`](../crates/webrev-pipeline/src/stages/fetch/scheduler.rs)
+contient les deux stratégies. `bfs`, le défaut, utilise une file FIFO.
+`best-first` utilise un `BinaryHeap` et départage les candidats de même
+priorité selon leur ordre de découverte. Les deux utilisent les mêmes
+vagues de requêtes. Le feedback adaptatif reste différé (voir §5).
 
-```
-webrev-pipeline/src/stages/fetch/
-├── mod.rs
-├── discovery.rs
-├── request.rs
-├── sourcemaps.rs
-└── scheduler/          (nouveau)
-    ├── frontier.rs      candidat + score, BinaryHeap
-    ├── priority.rs      fonction de score
-    ├── fairness.rs      anti-starvation (ancienneté)
-    └── metrics.rs       instrumentation testable
-```
-
-Stratégies disponibles dès le départ : `bfs` (défaut actuel, conservé comme
-baseline de régression) et `best-first` (priorité déterministe). Le feedback
-adaptatif (Phase 8 de l'ancien plan) n'est **pas** dans ce lot — voir §5.
-
-Critère d'acceptation : sous n'importe quelle stratégie, le scope, les
-budgets, l'annulation et la concurrence par origine restent respectés à
-l'identique. Un test de régression compare `bfs` avant/après refactor pour
-garantir zéro changement de comportement sur la stratégie historique.
+Le [test comparatif](../crates/webrev-pipeline/src/stages/fetch/comparison_tests.rs)
+vérifie le périmètre, le budget de ressources, la déduplication, la
+concurrence et l’annulation entre vagues sur une fixture locale.
+La validation des budgets partagés et une garantie contre la starvation
+entre niveaux de priorité restent à couvrir. Le départage FIFO à priorité
+égale ne fournit pas cette garantie.
 
 ### 3.2 Graphe de connaissance applicative (bornes incluses dès le départ)
 

@@ -89,6 +89,17 @@ jobs:
         run: cargo build --workspace --all-targets --locked
       - name: Test
         run: cargo test --workspace --locked
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.os == 'Windows'
+        with:
+          python-version: "3.13"
+      - name: Verify native Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python scripts/package.py --target x86_64-pc-windows-msvc --binary-dir target/debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check_bundle.py --target x86_64-pc-windows-msvc
 
   msrv:
     name: msrv (rust-version)

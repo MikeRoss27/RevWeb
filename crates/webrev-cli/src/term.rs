@@ -1,9 +1,14 @@
 // crates/webrev-cli/src/term.rs
 //! Terminal-width helpers shared by the progress line and the triage summary.
 
-/// Columns of the terminal behind `fd`, or `COLUMNS` as a fallback.
-pub fn width_of(fd: impl std::os::fd::AsFd) -> Option<usize> {
-    terminal_size::terminal_size_of(fd)
+#[cfg(unix)]
+use std::os::fd::AsFd as TerminalStream;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle as TerminalStream;
+
+/// Columns of the terminal attached to `stream`, or `COLUMNS` as a fallback.
+pub fn width_of(stream: impl TerminalStream) -> Option<usize> {
+    terminal_size::terminal_size_of(stream)
         .map(|(w, _)| usize::from(w.0))
         .or_else(|| std::env::var("COLUMNS").ok()?.parse().ok())
         .filter(|w| *w > 0)

@@ -14,10 +14,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
+$bundleBin = Join-Path $projectRoot 'bin'
 
 if (!$BinaryDir) {
-    if (Test-Path -LiteralPath (Join-Path $projectRoot 'bin/webrev.exe')) {
-        $BinaryDir = Join-Path $projectRoot 'bin'
+    if (Test-Path -LiteralPath $bundleBin -PathType Container) {
+        $BinaryDir = $bundleBin
     } else {
         foreach ($tool in @('cargo', 'rustc', 'cmake')) {
             if (!(Get-Command $tool -ErrorAction SilentlyContinue)) {
@@ -42,28 +43,62 @@ if (!$BinaryDir) {
     }
 }
 $BinaryDir = (Resolve-Path -LiteralPath $BinaryDir).Path
-# Verify both files before changing an existing installation.
-foreach ($name in @('webrev.exe', 'webrev-tui.exe')) {
-    $source = Join-Path $BinaryDir $name
-    if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing binary: $source" }
-    $manifest = Join-Path (Split-Path $BinaryDir -Parent) 'SHA256SUMS'
-    if (Test-Path -LiteralPath $manifest) {
-        $entry = @(Get-Content -LiteralPath $manifest | Where-Object { $_ -match ('^([0-9a-fA-F]{64})  bin/' + [regex]::Escape($name) + '$') })
-        if ($entry.Count -ne 1) { throw "Missing/ambiguous checksum for $name" }
-        $expected = $entry[0].Substring(0, 64)
-        if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $expected) {
-            throw "Checksum mismatch: $source"
-        }
-    }
+$manifest = Join-Path (Split-Path $BinaryDir -Parent) 'SHA256SUMS'
+$manifestLines = $null
+if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+    $manifestLines = @(Get-Content -LiteralPath $manifest)
+} elseif ($BinaryDir -eq $bundleBin) {
+    throw "Missing bundle checksum manifest: $manifest"
 }
+
 [void](New-Item -ItemType Directory -Path $InstallDir -Force)
 $InstallDir = (Resolve-Path -LiteralPath $InstallDir).Path
-foreach ($name in @('webrev.exe', 'webrev-tui.exe')) {
-    $source = Join-Path $BinaryDir $name
-    $destination = Join-Path $InstallDir $name
-    if ($source -ne $destination) { Copy-Item -LiteralPath $source -Destination $destination -Force }
-    & $destination --version
-    if ($LASTEXITCODE -ne 0) { throw "Installed binary failed: $destination" }
+$stagingDir = Join-Path $InstallDir ('.webrev-install.' + [guid]::NewGuid().ToString('N'))
+[void](New-Item -ItemType Directory -Path $stagingDir)
+$names = @('webrev.exe', 'webrev-tui.exe')
+try {
+    foreach ($name in $names) {
+        $source = Join-Path $BinaryDir $name
+        $staged = Join-Path $stagingDir $name
+        $destination = Join-Path $InstallDir $name
+        if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing binary: $source" }
+        if (Test-Path -LiteralPath $destination -PathType Container) { throw "Destination is a directory: $destination" }
+        Copy-Item -LiteralPath $source -Destination $staged
+        if ($null -ne $manifestLines) {
+            $pattern = '^([0-9a-f]{64})  bin/' + [regex]::Escape($name) + '$'
+            $entry = @($manifestLines | Where-Object { $_ -match $pattern })
+            if ($entry.Count -ne 1) { throw "Missing, invalid or ambiguous checksum: $name" }
+            $expected = $entry[0].Substring(0, 64)
+            if ((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash -ne $expected) {
+                throw "Checksum mismatch: $name"
+            }
+        }
+    }
+
+    # Validate both staged files before modifying either installed executable.
+    foreach ($name in $names) {
+        $staged = Join-Path $stagingDir $name
+        try {
+            & $staged --version
+        } catch {
+            throw "Version check failed: $name. $($_.Exception.Message)"
+        }
+        if ($LASTEXITCODE -ne 0) { throw "Version check failed: $name (exit $LASTEXITCODE)" }
+    }
+    if ($BinaryDir -ne $InstallDir) {
+        foreach ($name in $names) {
+            $staged = Join-Path $stagingDir $name
+            $destination = Join-Path $InstallDir $name
+            if (Test-Path -LiteralPath $destination -PathType Leaf) {
+                $backup = Join-Path $stagingDir "$name.previous"
+                [IO.File]::Replace($staged, $destination, $backup)
+            } else {
+                [IO.File]::Move($staged, $destination)
+            }
+        }
+    }
+} finally {
+    Remove-Item -LiteralPath $stagingDir -Recurse -Force
 }
 if ($AddToPath) {
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')

@@ -56,10 +56,13 @@ enum PipelineItem {
 }
 ```
 
-- **fetch** (source stage) reads seeds from the mission, crawls breadth-first in
-  waves of `max_concurrency` concurrent requests, emits each body as `Content`
-  (with its response headers), discovers scripts + same-scope links (up to
-  `max_depth`), and recovers source maps — all bounded by `max_pages`.
+- **fetch** (source stage) reads seeds from the mission and processes the
+  frontier in waves of up to `max_concurrency` requests. The default `bfs`
+  strategy uses a FIFO queue. The optional `best-first` strategy uses a
+  priority heap with deterministic tie-breaking. The stage emits each body
+  and its headers as `Content`, discovers scripts and same-scope links up to
+  `max_depth`, and recovers source maps. The crawl is bounded by
+  `max_pages`. [Scheduler benchmark](../benchmarks/performance/2026-12-02/schedulers-local/README.md)
 - **static-extract** turns each `Content` into `Finding`s via the registry and
   forwards any `Finding` it receives unchanged. No I/O.
 - **store** deduplicates (`BTreeSet` on `kind + url`), persists via the

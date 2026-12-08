@@ -516,10 +516,11 @@ de généralisation à tous les sites.
 - [ ] Corpus externe représentatif avec positifs et négatifs, labels examinés indépendamment.
 
 Le [lot WPT Fetch](benchmarks/external-endpoints/wpt-fetch-v1/README.md)
-ajoute cinq positifs et cinq négatifs pour les détecteurs d'endpoints.
-Les tests sont issus d'un projet indépendant. Le choix des fichiers et
-l'annotation pour les détecteurs sont faits ici. Le critère de
-représentativité et de revue indépendante reste ouvert.
+contient cinq positifs et cinq négatifs pour le développement, puis quatre
+positifs et quatre négatifs dans un lot réservé à la validation. Les fichiers
+proviennent de la même révision d’un projet indépendant. WebRev a sélectionné
+les fichiers et annoté les cas. Le critère de représentativité et de revue
+indépendante reste ouvert.
 
 **Objectifs de performance :**
 - Surcoût de temps d'exécution p95 ≤ 20 %.

@@ -256,9 +256,10 @@ tier for an endpoint when available. Press `Enter` to focus the relations,
 neighbor is hidden by the filter, opening it clears the filter temporarily.
 From the node list, `Esc` returns to the previous node and restores its
 filter and selected relation. From the relations pane, `Esc` first returns
-focus to the node list. The tab refreshes
-after each scan, masks credentials in displayed labels, and marks graphs
-whose node or edge count exceeded the configured bound.
+focus to the node list. Leaving the Graph tab also restores the suspended
+filter. The tab refreshes after each scan, masks credentials in displayed
+labels, and marks graphs whose node or edge count exceeded the configured
+bound.
 
 ### `report`
 

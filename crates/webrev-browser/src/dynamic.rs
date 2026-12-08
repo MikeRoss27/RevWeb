@@ -290,8 +290,9 @@ fn select_change_attributed_script(option_index: usize) -> String {
 /// Load `url` under `profile`, let it run for `duration` (or until `cancel`),
 /// then return the endpoints the page actually called.
 ///
-/// Findings from the JS hooks are rated [`Confidence::High`] (the page invoked
-/// them); those seen only in CDP network traffic are [`Confidence::Medium`].
+/// Findings from the JS hooks are rated [`Confidence::High`](webrev_core::Confidence::High)
+/// because the page invoked them. Findings seen only in CDP network traffic
+/// are rated [`Confidence::Medium`](webrev_core::Confidence::Medium).
 /// Captured URLs and payloads retain their original credential values.
 pub async fn run_dynamic(
     pool: &BrowserPool,

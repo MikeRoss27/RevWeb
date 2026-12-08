@@ -6,17 +6,27 @@ benchmark history lives in [docs/changelog-reliability.md](docs/changelog-reliab
 
 ## [Unreleased]
 
+## [0.2.0]
+
 - Added a TUI Graph tab for completed scans with node filtering, navigation
   along directed relations, endpoint evidence tiers, and redacted labels.
 - Added a Nuxt application manifest adapter for build IDs and prerendered
   paths.
 - Added CDP page provenance to browser findings and displayed it in TUI
-  details and the relation graph.
+  details and the relation graph. Repeated browser requests retain distinct
+  click attributions within the provenance limit.
+- Reused graph nodes for identical absolute resource and provenance URLs
+  and restored suspended filters when leaving the Graph tab.
+- Pinned the Linux archive checksum in the README. Both the Unix and
+  Windows installers now require the bundle manifest and verify that both
+  staged binaries run before replacing installed files.
 - Tightened short secret detection to match complete credential property
   names.
 - Reported relative JavaScript URL concatenations as templates when runtime
   components are unknown, including templates read through a supported local
   alias in `fetch`.
+
+- Updated `serde_json` to address RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
 
 ## [0.1.0] - 2026-11-27
 
