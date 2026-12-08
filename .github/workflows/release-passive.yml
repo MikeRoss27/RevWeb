@@ -92,7 +92,7 @@ jobs:
           if smoke/webrev-passive --active smoke/index.html; then
             exit 1
           fi
-          mkdir -p smoke/mock-bin smoke/existing
+          mkdir -p smoke/mock-bin smoke/existing smoke/unrelated-link
           cat > smoke/mock-bin/curl <<'SH'
           #!/bin/sh
           while [ "$#" -gt 0 ]; do
@@ -108,12 +108,19 @@ jobs:
           export PASSIVE_TEST_ARCHIVE="$PWD/dist/$archive"
           export PATH="$PWD/smoke/mock-bin:/usr/bin:/bin"
           WEBREV_INSTALL_DIR="$PWD/smoke/installed" sh dist/install.sh
-          test "$(smoke/installed/webrev --version)" = "webrev-passive $version"
+          test "$(smoke/installed/webrev-passive --version)" = "webrev-passive $version"
+          test ! -e smoke/installed/webrev
+          test ! -L smoke/installed/webrev
+          ln -s webrev-passive smoke/installed/webrev
           WEBREV_INSTALL_DIR="$PWD/smoke/installed" sh dist/install.sh
-          test "$(readlink smoke/installed/webrev)" = webrev-passive
+          test ! -e smoke/installed/webrev
+          test ! -L smoke/installed/webrev
           printf '%s\n' 'existing installation' > smoke/existing/webrev
           WEBREV_INSTALL_DIR="$PWD/smoke/existing" sh dist/install.sh
           test "$(cat smoke/existing/webrev)" = 'existing installation'
+          ln -s other-webrev smoke/unrelated-link/webrev
+          WEBREV_INSTALL_DIR="$PWD/smoke/unrelated-link" sh dist/install.sh
+          test "$(readlink smoke/unrelated-link/webrev)" = other-webrev
           tar -C passive-source -czf dist/source.tar.gz .
           printf '%s\n' "$version" > dist/version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

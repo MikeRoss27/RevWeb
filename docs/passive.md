@@ -1,7 +1,8 @@
 # WebRev Passive
 
-Version 0.2.2 adds a Linux shortcut so `webrev -h` works on a fresh
-installation. The shortcut launches the passive executable.
+Version 0.2.3 restores `webrev-passive` as the sole installed command
+name. A successful Linux upgrade removes the `webrev` symlink to
+`webrev-passive` created by the 0.2.2 installer.
 
 WebRev Passive inspects explicitly supplied local HTML, JavaScript, JSON,
 source map and WebAssembly files. It writes one JSON report to stdout with
@@ -19,19 +20,18 @@ paths or other source data.
 ### Linux x86-64
 
 The installer verifies the pinned archive checksum before replacing the
-executable in `~/.local/bin`. It adds a `webrev` shortcut when the name is
-free and preserves existing executables and links. Use `webrev-passive -h`
-for help. Set `WEBREV_INSTALL_DIR` to choose another directory.
+executable in `~/.local/bin`. Use `webrev-passive -h` for help.
+Set `WEBREV_INSTALL_DIR` to choose another directory.
 
 ```sh
-curl -fsSLo install.sh https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.2/install.sh && sh install.sh
+curl -fsSLo install.sh https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.3/install.sh && sh install.sh
 ```
 
 For manual installation, download the Linux archive and `SHA256SUMS` to
-the same directory and verify them before extracting. [Release files](https://github.com/MikeRoss27/RevWeb/releases/tag/passive-v0.2.2)
+the same directory and verify them before extracting. [Release files](https://github.com/MikeRoss27/RevWeb/releases/tag/passive-v0.2.3)
 
 ```sh
-sha256sum -c SHA256SUMS && tar -xzf webrev-passive-0.2.2-x86_64-unknown-linux-gnu.tar.gz
+sha256sum -c SHA256SUMS && tar -xzf webrev-passive-0.2.3-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 ### Windows x64
