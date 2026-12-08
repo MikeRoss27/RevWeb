@@ -2,9 +2,10 @@
 set -eu
 
 main() {
-    version=0.2.0
+    # Defaults for local runs; the release workflow replaces both values.
+    version=0.2.1
     archive="webrev-passive-$version-x86_64-unknown-linux-gnu.tar.gz"
-    digest=f783def4157486fba74b9e60feca80477053ce6f734969191a75bdf028b20d71
+    digest=700b88c316749dddcc354ad02fc95ff116b688e07a4837d91f0e3cd10230141a
     release_url="https://github.com/MikeRoss27/RevWeb/releases/download/passive-v$version"
     install_dir="${WEBREV_INSTALL_DIR:-$HOME/.local/bin}"
 
@@ -32,6 +33,7 @@ main() {
     fi
     mv -fT -- "$work_dir/webrev-passive" "$install_dir/webrev-passive"
     printf 'Installed %s\n' "$install_dir/webrev-passive"
+    printf '%s\n' 'Installed the passive edition only; it does not provide the webrev scanner.'
 
     legacy_shortcut="$install_dir/webrev"
     if [ -L "$legacy_shortcut" ] && [ "$(readlink -- "$legacy_shortcut")" = webrev-passive ]; then
