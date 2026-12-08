@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/release-passive.yml
       - scripts/export_passive_source.py
+      - scripts/install-passive.sh
       - docs/passive.md
       - Cargo.toml
       - Cargo.lock
@@ -55,7 +56,7 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/passive-target
         run: |
-          version=$(python -c 'import tomllib; print(tomllib.load(open("passive-source/Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          version=$(python -c 'import tomllib; print(tomllib.load(open("passive-source/crates/webrev-passive/Cargo.toml", "rb"))["package"]["version"])')
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             test "$GITHUB_REF_NAME" = "release/passive-v$version"
           fi
@@ -66,6 +67,12 @@ jobs:
           archive="webrev-passive-$version-x86_64-unknown-linux-gnu.tar.gz"
           tar -C payload -czf "dist/$archive" webrev-passive README.md LICENSE
           (cd dist && sha256sum -- "$archive" > SHA256SUMS && sha256sum -c SHA256SUMS)
+          read -r digest _ < dist/SHA256SUMS
+          sed -e "s/^    version=.*/    version=$version/" \
+            -e "s/^    digest=.*/    digest=$digest/" scripts/install-passive.sh > dist/install.sh
+          grep -Fx "    version=$version" dist/install.sh
+          grep -Fx "    digest=$digest" dist/install.sh
+          sh -n dist/install.sh
           tar -C smoke -xzf "dist/$archive"
           test "$(smoke/webrev-passive --version)" = "webrev-passive $version"
           printf '%s\n' '<html><title>Offline fixture</title><a href="/contact">Contact</a></html>' > smoke/index.html
@@ -94,10 +101,56 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  windows:
+    name: Build and verify the offline Windows bundle
+    if: github.event_name == 'push'
+    needs: verify
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: passive-verified-release
+          path: verified
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: '1.98.1'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Build, package and run the archived executable
+        shell: bash
+        run: |
+          version=$(cat verified/version)
+          test "$GITHUB_REF_NAME" = "release/passive-v$version"
+          mkdir -p passive-source dist payload smoke
+          tar -C passive-source -xzf verified/source.tar.gz
+          cargo build --manifest-path passive-source/Cargo.toml --release --locked -p webrev-passive
+          cp passive-source/target/release/webrev-passive.exe passive-source/README.md passive-source/LICENSE payload/
+          archive="webrev-passive-$version-x86_64-pc-windows-msvc.zip"
+          (cd payload && python -m zipfile -c "../dist/$archive" webrev-passive.exe README.md LICENSE)
+          python -m zipfile -t "dist/$archive"
+          python -m zipfile -e "dist/$archive" smoke
+          test "$(smoke/webrev-passive.exe --version)" = "webrev-passive $version"
+          printf '%s\n' '<html><title>Offline fixture</title><a href="/contact">Contact</a></html>' > smoke/index.html
+          smoke/webrev-passive.exe smoke/index.html > smoke/report.json
+          python - <<'PY'
+          import json
+          with open('smoke/report.json', encoding='utf-8') as file:
+              report = json.load(file)
+          assert report['edition'] == 'passive' and report['files'][0]['findings']
+          PY
+          (cd dist && sha256sum -- "$archive" > "$archive.sha256" && sha256sum -c "$archive.sha256")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: passive-verified-windows
+          path: dist/
+          if-no-files-found: error
+
   publish:
     name: Publish WebRev Passive
     if: github.event_name == 'push'
-    needs: verify
+    needs: [verify, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -107,7 +160,11 @@ jobs:
         with:
           name: passive-verified-release
           path: dist
-      - name: Tag verified offline source and publish the archive
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: passive-verified-windows
+          path: dist
+      - name: Tag verified offline source and publish the archives
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -116,7 +173,8 @@ jobs:
           test "$GITHUB_REF_NAME" = "release/$tag"
           remote="https://github.com/$GITHUB_REPOSITORY.git"
           archive="webrev-passive-$version-x86_64-unknown-linux-gnu.tar.gz"
-          (cd dist && sha256sum -c SHA256SUMS)
+          windows_archive="webrev-passive-$version-x86_64-pc-windows-msvc.zip"
+          (cd dist && sha256sum -c SHA256SUMS && sha256sum -c "$windows_archive.sha256")
           mkdir -p passive-source
           tar -C passive-source -xzf dist/source.tar.gz
           git -C passive-source init -q
@@ -135,11 +193,15 @@ jobs:
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             mkdir -p released
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
-              --pattern "$archive" --pattern SHA256SUMS --dir released
-            cmp dist/SHA256SUMS released/SHA256SUMS
-            (cd released && sha256sum -c SHA256SUMS)
+              --pattern "$archive" --pattern SHA256SUMS --pattern install.sh \
+              --pattern "$windows_archive" --pattern "$windows_archive.sha256" --dir released
+            for name in SHA256SUMS install.sh "$windows_archive.sha256"; do
+              cmp "dist/$name" "released/$name"
+            done
+            (cd released && sha256sum -c SHA256SUMS && sha256sum -c "$windows_archive.sha256")
           else
-            gh release create "$tag" "dist/$archive" dist/SHA256SUMS \
+            gh release create "$tag" "dist/$archive" dist/SHA256SUMS dist/install.sh \
+              "dist/$windows_archive" "dist/$windows_archive.sha256" \
               --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
               --title "WebRev Passive v$version" --notes-file passive-source/README.md
           fi

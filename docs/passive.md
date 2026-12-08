@@ -1,5 +1,8 @@
 # WebRev Passive
 
+Version 0.2.1 ships Linux and Windows bundles together. The Linux installer
+verifies the release archive before replacing the local executable.
+
 WebRev Passive inspects explicitly supplied local HTML, JavaScript, JSON,
 source map and WebAssembly files. It writes one JSON report to stdout with
 findings and a summary per file. It reads files up to 16 MiB each. Text inputs
@@ -20,14 +23,14 @@ executable in `~/.local/bin`. Set `WEBREV_INSTALL_DIR` to choose another
 directory.
 
 ```sh
-curl -fsSLo install.sh https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.0/install.sh && sh install.sh
+curl -fsSLo install.sh https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.1/install.sh && sh install.sh
 ```
 
 For manual installation, download the Linux archive and `SHA256SUMS` to
-the same directory and verify them before extracting. [Release files](https://github.com/MikeRoss27/RevWeb/releases/tag/passive-v0.2.0)
+the same directory and verify them before extracting. [Release files](https://github.com/MikeRoss27/RevWeb/releases/tag/passive-v0.2.1)
 
 ```sh
-sha256sum -c SHA256SUMS && tar -xzf webrev-passive-0.2.0-x86_64-unknown-linux-gnu.tar.gz
+sha256sum -c SHA256SUMS && tar -xzf webrev-passive-0.2.1-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 ### Windows x64
