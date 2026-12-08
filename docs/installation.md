@@ -111,6 +111,9 @@ sh "webrev-$version-$target/scripts/install.sh"
 
 Windows x64 (PowerShell):
 
+The `.sha256` file contains the expected hash and the archive name. The script
+below verifies it before extracting:
+
 ```powershell
 $version = '0.2.1'
 $archive = "webrev-$version-x86_64-pc-windows-msvc.zip"
@@ -124,13 +127,11 @@ Expand-Archive $archive -DestinationPath .
 .\webrev-$version-x86_64-pc-windows-msvc\scripts\install.ps1 -AddToPath
 ```
 
-The `.sha256` file contains the expected hash and the archive name. Compare the
-`Get-FileHash` value with the first field before extracting. The installers
-verify both staged binaries against the bundle's `SHA256SUMS` and run their
-version checks before replacing either installed file. A checksum supplied with
-the archive verifies integrity; publisher identity requires a separate trust
-source. You can also run the binaries directly from `bin/` after verifying the
-archive.
+The installers verify both staged binaries against the bundle's `SHA256SUMS`
+and run their version checks before replacing either installed file. A checksum
+supplied with the archive verifies integrity; publisher identity requires a
+separate trust source. You can also run the binaries directly from `bin/` after
+verifying the archive.
 
 ## Build from source
 

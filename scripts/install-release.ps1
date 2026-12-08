@@ -17,6 +17,10 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
+if (-not [Environment]::Is64BitOperatingSystem) {
+    throw 'WebRev requires 64-bit Windows.'
+}
+
 $repo = 'MikeRoss27/RevWeb'
 $headers = @{ 'User-Agent' = 'webrev-installer' }
 
