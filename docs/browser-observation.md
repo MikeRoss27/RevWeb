@@ -26,6 +26,19 @@ returns refused request intents and their reasons (`OutOfScope` or
 `MethodRestricted`). Refused intents are excluded from browser endpoint findings,
 even when page hooks or CDP observed them before interception refused them.
 
+Browser findings can include the originating document as additional
+provenance. For HTTP subresources, Chromium reports the document URL and
+frame in the network event. For WebSockets, WebRev records a page when
+Chromium ties the initiating script to a unique frame document. Missing or
+ambiguous associations leave page provenance empty. The finding detail in the
+TUI masks credentials in the page URL. JSON and text reports include the page
+in the existing provenance fields and apply the report's redaction setting.
+
+The report graph and the TUI Graph tab connect an attributed page to its
+stored endpoint with `requests` for HTTP or `initiates_websocket` for a
+WebSocket. The browser finding and endpoint must match by method and complete
+URL. Redaction masks graph labels while preserving which records are linked.
+
 Both supported CLI paths persist one `ScanCoverage` finding per successful seed
 capture. Its `value` contains JSON with the selected policy, exact refusal count,
 up to 1024 refused intents (at most 1 MiB of original URL/method bytes), an omission indicator and limitations. This

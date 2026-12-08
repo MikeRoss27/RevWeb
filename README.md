@@ -122,21 +122,28 @@ investigation and `--active` adds security probes. The TUI exposes all three mod
 
 ### Linux x86-64 (prebuilt)
 
-Download the [v0.1.0 release](https://github.com/MikeRoss27/RevWeb/releases/tag/v0.1.0)
-bundle, verify its SHA-256 checksum, and install both `webrev` and `webrev-tui`
-in `~/.local/bin`:
+On Linux x86-64 with glibc, this downloads the
+[v0.1.0 release](https://github.com/MikeRoss27/RevWeb/releases/tag/v0.1.0)
+over HTTPS, verifies the pinned SHA-256 before extraction, and installs
+`webrev` and `webrev-tui` in `~/.local/bin`.
 
 ```sh
 (
   set -eu
+  [ "$(uname -s):$(uname -m)" = Linux:x86_64 ] || {
+    printf '%s\n' 'This bundle requires Linux x86-64 with glibc.' >&2
+    exit 1
+  }
   work_dir=$(mktemp -d)
   trap 'rm -r -- "$work_dir"' EXIT
   cd "$work_dir"
   bundle=webrev-0.1.0-x86_64-unknown-linux-gnu
   release_url=https://github.com/MikeRoss27/RevWeb/releases/download/v0.1.0
-  curl -fsSLO "$release_url/$bundle.tar.gz"
-  curl -fsSLO "$release_url/$bundle.tar.gz.sha256"
-  sha256sum -c "$bundle.tar.gz.sha256"
+  curl -q --proto '=https' --proto-redir '=https' -fsSL \
+    -o "$bundle.tar.gz" "$release_url/$bundle.tar.gz"
+  printf '%s  %s\n' \
+    d3e7cdc901f711e934edd4234b4a6bcd02a0faf4c084131f6ae3d945117c6d6e \
+    "$bundle.tar.gz" | sha256sum -c -
   tar -xzf "$bundle.tar.gz"
   sh "$bundle/scripts/install.sh"
 )

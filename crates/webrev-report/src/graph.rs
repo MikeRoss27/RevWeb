@@ -5,17 +5,21 @@
 //! names both, or the parameter occurs in the endpoint's own query string.
 //! Sharing a script alone does not prove that every endpoint uses every key.
 
-use crate::{format::RenderOptions, json::SessionReport};
+use crate::{format::RenderOptions, json::SessionReport, redact::Masker};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write;
-use webrev_core::{normalize_url, Endpoint, Finding, FindingKind, Method, Source};
+use std::fmt::{self, Write};
+use webrev_core::{
+    normalize_url, Endpoint, EndpointConfidence, Finding, FindingKind, Method, Provenance, Scope,
+    Source,
+};
 
+/// A report graph node. Endpoint nodes include the recorded scope and evidence tier.
 #[derive(Clone)]
-struct Node {
-    kind: &'static str,
-    label: String,
-    scope: Option<String>,
-    confidence: Option<u8>,
+pub struct GraphNode {
+    pub kind: &'static str,
+    pub label: String,
+    pub scope: Option<String>,
+    pub confidence: Option<EndpointConfidence>,
 }
 
 /// Hard bound on the exported relation graph: a session with a very large
@@ -25,9 +29,10 @@ struct Node {
 const MAX_GRAPH_NODES: usize = 5_000;
 const MAX_GRAPH_EDGES: usize = 20_000;
 
-#[derive(Default)]
-struct RelationGraph {
-    nodes: BTreeMap<String, Node>,
+/// Bounded, directed relationships derived from a session report.
+#[derive(Clone, Default)]
+pub struct RelationGraph {
+    nodes: BTreeMap<String, GraphNode>,
     edges: BTreeSet<(String, String, &'static str)>,
     /// Set once a node or edge was dropped for being over a bound above,
     /// rather than for lacking evidence. Rendered as an explicit marker so a
@@ -35,14 +40,42 @@ struct RelationGraph {
     truncated: bool,
 }
 
+impl fmt::Debug for RelationGraph {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RelationGraph")
+            .field("node_count", &self.nodes.len())
+            .field("edge_count", &self.edges.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
 impl RelationGraph {
+    /// Nodes keyed by the IDs referenced in [`Self::edges`].
+    #[must_use]
+    pub fn nodes(&self) -> &BTreeMap<String, GraphNode> {
+        &self.nodes
+    }
+
+    /// Directed edges as `(source ID, target ID, relation)` triples.
+    #[must_use]
+    pub fn edges(&self) -> &BTreeSet<(String, String, &'static str)> {
+        &self.edges
+    }
+
+    /// Whether a node or edge was dropped when the graph reached its size limit.
+    #[must_use]
+    pub fn is_truncated(&self) -> bool {
+        self.truncated
+    }
+
     fn node(
         &mut self,
         key: String,
         kind: &'static str,
         label: String,
         scope: Option<String>,
-        confidence: Option<u8>,
+        confidence: Option<EndpointConfidence>,
     ) {
         if self.nodes.contains_key(&key) {
             return;
@@ -53,7 +86,7 @@ impl RelationGraph {
         }
         self.nodes.insert(
             key,
-            Node {
+            GraphNode {
                 kind,
                 label,
                 scope,
@@ -74,10 +107,47 @@ impl RelationGraph {
         }
         self.edges.insert((from, to, relation));
     }
+
+    fn masked(self) -> Self {
+        let masker = Masker::new();
+        let mut ids = BTreeMap::new();
+        let nodes = self
+            .nodes
+            .into_iter()
+            .enumerate()
+            .map(|(index, (key, mut node))| {
+                let id = format!("node-{index:04}");
+                ids.insert(key, id.clone());
+                node.label = match node.kind {
+                    "endpoint" => node.label.split_once(' ').map_or_else(
+                        || masker.url(&node.label),
+                        |(method, url)| format!("{method} {}", masker.url(url)),
+                    ),
+                    "framework" => masker.text(&node.label),
+                    _ => masker.url(&node.label),
+                };
+                (id, node)
+            })
+            .collect();
+        let edges = self
+            .edges
+            .iter()
+            .map(|(from, to, relation)| (ids[from].clone(), ids[to].clone(), *relation))
+            .collect();
+        Self {
+            nodes,
+            edges,
+            truncated: self.truncated,
+        }
+    }
 }
 
 fn endpoint_key(endpoint: &Endpoint) -> String {
-    format!("endpoint:{} {}", endpoint.method, endpoint.url)
+    endpoint_key_for(endpoint.method, &endpoint.url)
+}
+
+fn endpoint_key_for(method: Method, url: &str) -> String {
+    format!("endpoint:{method} {url}")
 }
 
 fn component_key(location: &str) -> String {
@@ -140,12 +210,19 @@ fn query_names(url: &str) -> impl Iterator<Item = &str> {
         .filter(|name| !name.is_empty())
 }
 
-fn source_locations(finding: &Finding) -> BTreeSet<&str> {
+fn provenances(finding: &Finding) -> impl Iterator<Item = &Provenance> {
     finding
         .provenances
         .iter()
         .chain(std::iter::once(&finding.provenance))
-        .filter(|p| p.source != Source::Active)
+}
+
+fn source_locations(finding: &Finding) -> BTreeSet<&str> {
+    provenances(finding)
+        .filter(|p| {
+            p.source != Source::Active
+                && (p.source != Source::Browser || finding.kind != FindingKind::Endpoint)
+        })
         .filter_map(|p| p.location.as_deref())
         .filter(|location| {
             location.starts_with("http://")
@@ -165,13 +242,17 @@ fn url_path(url: &str) -> &str {
 
 /// Match an endpoint finding to one stored endpoint. A relative finding URL
 /// can match an absolute stored URL only if that path is unique in the report.
-fn matching_endpoint<'a>(finding: &Finding, endpoints: &'a [&Endpoint]) -> Option<&'a Endpoint> {
-    let url = finding.url.as_deref()?;
-    let method = finding
+fn finding_method(finding: &Finding) -> Method {
+    finding
         .value
         .split_whitespace()
         .next()
-        .map_or(Method::Unknown, Method::parse);
+        .map_or(Method::Unknown, Method::parse)
+}
+
+fn matching_endpoint<'a>(finding: &Finding, endpoints: &'a [&Endpoint]) -> Option<&'a Endpoint> {
+    let url = finding.url.as_deref()?;
+    let method = finding_method(finding);
     let normalized = normalize_url(url);
     let candidates: Vec<_> = endpoints
         .iter()
@@ -192,9 +273,13 @@ fn add_resource_edge(graph: &mut RelationGraph, finding: &Finding, relation: &'s
     let Some(target) = target_ref(finding) else {
         return;
     };
-    let resource = resource_key(target);
-    graph.node(resource.clone(), "resource", target.to_owned(), None, None);
-    link_component(graph, finding, &resource, relation);
+    let (key, kind) = if target.starts_with("http://") || target.starts_with("https://") {
+        (component_key(target), component_kind(target))
+    } else {
+        (resource_key(target), "resource")
+    };
+    graph.node(key.clone(), kind, target.to_owned(), None, None);
+    link_component(graph, finding, &key, relation);
 }
 
 /// Record `relation` from every location `finding` carries provenance to,
@@ -215,8 +300,54 @@ fn link_component(graph: &mut RelationGraph, finding: &Finding, to: &str, relati
     }
 }
 
+/// Browser origins name an observed page and an exact captured endpoint.
+/// Preserve the complete URL for matching, including any query string.
+fn link_browser_observation(graph: &mut RelationGraph, finding: &Finding, already_masked: bool) {
+    let Some(url) = finding.url.as_deref() else {
+        return;
+    };
+    let method = finding_method(finding);
+    if method == Method::Unknown || (already_masked && url.contains("[REDACTED]")) {
+        return;
+    }
+    let relation = match url.split_once("://").map(|(scheme, _)| scheme) {
+        Some("http" | "https") => "requests",
+        Some("ws" | "wss") if method == Method::Get => "initiates_websocket",
+        _ => return,
+    };
+    let endpoint = endpoint_key_for(method, url);
+    if !graph.nodes.contains_key(&endpoint) {
+        return;
+    }
+    let pages: BTreeSet<_> = provenances(finding)
+        .filter(|proof| proof.source == Source::Browser)
+        .filter_map(|proof| proof.location.as_deref())
+        .filter(|page| {
+            (page.starts_with("http://") || page.starts_with("https://"))
+                && Scope::host_of(page).is_some()
+                && !(already_masked && page.contains("[REDACTED]"))
+        })
+        .collect();
+    for page in pages {
+        let key = component_key(page);
+        graph.node(key.clone(), "document", page.to_owned(), None, None);
+        graph.edge(key, endpoint.clone(), relation);
+    }
+}
+
 impl SessionReport {
-    fn relation_graph(&self, opts: RenderOptions) -> RelationGraph {
+    /// Derive the report graph with the requested filters and redaction.
+    /// `opts.format` has no effect on the graph.
+    #[must_use]
+    pub fn relation_graph(&self, opts: RenderOptions) -> RelationGraph {
+        let graph = self.build_relation_graph(opts);
+        if opts.redact {
+            return graph.masked();
+        }
+        graph
+    }
+
+    fn build_relation_graph(&self, opts: RenderOptions) -> RelationGraph {
         let endpoints: Vec<_> = self
             .endpoints
             .iter()
@@ -230,7 +361,7 @@ impl SessionReport {
                 "endpoint",
                 format!("{} {}", endpoint.method, endpoint.url),
                 Some(endpoint.scope.slug().to_owned()),
-                Some(endpoint.confidence.score()),
+                Some(endpoint.confidence),
             );
             for name in query_names(&endpoint.url) {
                 let parameter = parameter_key(name);
@@ -311,6 +442,12 @@ impl SessionReport {
                 _ => {}
             }
         }
+        for finding in self
+            .kept_findings(opts)
+            .filter(|finding| finding.kind == FindingKind::Endpoint)
+        {
+            link_browser_observation(&mut graph, finding, self.redacted);
+        }
         graph
     }
 
@@ -340,7 +477,7 @@ impl SessionReport {
                 let _ = write!(out, ", scope=\"{scope}\"");
             }
             if let Some(confidence) = node.confidence {
-                let _ = write!(out, ", confidence={confidence}");
+                let _ = write!(out, ", confidence={}", confidence.score());
             }
             out.push_str("];\n");
         }
@@ -382,7 +519,11 @@ impl SessionReport {
                 let _ = write!(out, "<data key=\"scope\">{scope}</data>");
             }
             if let Some(confidence) = node.confidence {
-                let _ = write!(out, "<data key=\"confidence\">{confidence}</data>");
+                let _ = write!(
+                    out,
+                    "<data key=\"confidence\">{}</data>",
+                    confidence.score()
+                );
             }
             out.push_str("</node>\n");
         }
@@ -415,249 +556,4 @@ fn xml_escape(value: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{ReportFormat, ScopeFilter};
-    use webrev_core::{Confidence, EndpointScope, Mission, Provenance, Scope, Severity};
-
-    fn opts(format: ReportFormat) -> RenderOptions {
-        RenderOptions {
-            format,
-            scope: ScopeFilter::Internal,
-            min_confidence: Confidence::Low,
-            min_severity: Severity::Info,
-            redact: false,
-        }
-    }
-
-    fn sample() -> SessionReport {
-        let mission = Mission::new("graph", Scope::new(vec!["x.test".into()], vec![]), vec![]);
-        let sid = mission.id;
-        let script = "https://x.test/app.js";
-        let endpoint = Finding::new(
-            sid,
-            FindingKind::Endpoint,
-            Some("/api/search?q=1".into()),
-            "GET /api/search?q=1",
-            Confidence::High,
-            Provenance::new(Source::JsAst, Some(script.into())),
-        );
-        let parameter = Finding::new(
-            sid,
-            FindingKind::Parameter,
-            None,
-            "bodyKey",
-            Confidence::Low,
-            Provenance::new(Source::JsRegex, Some(script.into())),
-        );
-        let external = Endpoint::new("https://other.test/api", Method::Get, Source::Html)
-            .with_scope(EndpointScope::External);
-        SessionReport::build(
-            mission,
-            vec![endpoint, parameter],
-            vec![
-                Endpoint::new("https://x.test/api/search", Method::Get, Source::JsAst),
-                external,
-            ],
-        )
-    }
-
-    #[test]
-    fn only_observed_relations_are_exported() {
-        let graph = sample().relation_graph(opts(ReportFormat::Dot));
-        let ep = "endpoint:GET https://x.test/api/search".to_owned();
-        let component = "component:https://x.test/app.js".to_owned();
-        let query = "parameter:q".to_owned();
-        let body = "parameter:bodyKey".to_owned();
-        assert!(graph
-            .edges
-            .contains(&(component.clone(), ep.clone(), "reveals")));
-        assert!(graph.edges.contains(&(ep.clone(), query, "has_parameter")));
-        assert!(graph
-            .edges
-            .contains(&(component, body.clone(), "mentions_parameter")));
-        assert!(!graph
-            .edges
-            .iter()
-            .any(|(from, to, _)| from == &ep && to == &body));
-        assert!(!graph
-            .nodes
-            .contains_key("endpoint:GET https://other.test/api"));
-    }
-
-    #[test]
-    fn exports_escape_labels_and_are_deterministic() {
-        let mut report = sample();
-        report.findings.push(Finding::new(
-            report.mission.id,
-            FindingKind::Parameter,
-            None,
-            "x<&\"",
-            Confidence::Low,
-            Provenance::new(Source::JsRegex, Some("https://x.test/app.js".into())),
-        ));
-        let dot = report.render(opts(ReportFormat::Dot)).unwrap();
-        assert!(dot.contains("x<&\\\""));
-        assert_eq!(dot, report.render(opts(ReportFormat::Dot)).unwrap());
-        let graphml = report.render(opts(ReportFormat::GraphMl)).unwrap();
-        assert!(graphml.contains("x&lt;&amp;&quot;"));
-        assert!(graphml.contains("edgedefault=\"directed\""));
-        assert_eq!(graphml, report.render(opts(ReportFormat::GraphMl)).unwrap());
-    }
-
-    #[test]
-    fn structural_crawl_relations_are_exported() {
-        let mission = Mission::new("graph", Scope::new(vec!["x.test".into()], vec![]), vec![]);
-        let sid = mission.id;
-        let page = "https://x.test/";
-        let script = Finding::new(
-            sid,
-            FindingKind::Script,
-            Some("/app.js".into()),
-            "/app.js",
-            Confidence::High,
-            Provenance::new(Source::Html, Some(page.into())),
-        );
-        let link = Finding::new(
-            sid,
-            FindingKind::Link,
-            Some("/about".into()),
-            "/about",
-            Confidence::Low,
-            Provenance::new(Source::Html, Some(page.into())),
-        );
-        let bare_relative_link = Finding::new(
-            sid,
-            FindingKind::Link,
-            Some("contact".into()),
-            "contact",
-            Confidence::Low,
-            Provenance::new(Source::Html, Some(page.into())),
-        );
-        let map = Finding::new(
-            sid,
-            FindingKind::SourceMap,
-            Some("/app.js.map".into()),
-            "/app.js.map",
-            Confidence::High,
-            Provenance::new(Source::SourceMap, Some("https://x.test/app.js".into())),
-        );
-        let report =
-            SessionReport::build(mission, vec![script, link, bare_relative_link, map], vec![]);
-        let graph = report.relation_graph(opts(ReportFormat::Dot));
-
-        let doc = component_key(page);
-        let app_js = resource_key("/app.js");
-        let about = resource_key("/about");
-        let app_js_map = resource_key("/app.js.map");
-        let script_as_doc = component_key("https://x.test/app.js");
-
-        assert!(graph
-            .edges
-            .contains(&(doc.clone(), app_js.clone(), "loads")));
-        assert!(graph.edges.contains(&(doc, about, "links_to")));
-        assert!(graph
-            .edges
-            .contains(&(script_as_doc, app_js_map, "maps_to")));
-        // A bare relative href ("contact") is never guessed at: no edge, no
-        // fabricated resource node, since this layer does not re-resolve
-        // URLs the crawler already resolved and discarded.
-        assert!(!graph.nodes.contains_key(&resource_key("contact")));
-        assert_eq!(
-            graph
-                .edges
-                .iter()
-                .filter(|(_, _, rel)| *rel == "links_to")
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn relation_graph_truncates_rather_than_growing_unbounded() {
-        let mission = Mission::new("graph", Scope::new(vec!["x.test".into()], vec![]), vec![]);
-        let sid = mission.id;
-        let findings: Vec<Finding> = (0..MAX_GRAPH_NODES + 10)
-            .map(|i| {
-                Finding::new(
-                    sid,
-                    FindingKind::Parameter,
-                    None,
-                    format!("param{i}"),
-                    Confidence::Low,
-                    Provenance::new(Source::JsRegex, Some("https://x.test/app.js".into())),
-                )
-            })
-            .collect();
-        let report = SessionReport::build(mission, findings, vec![]);
-        let graph = report.relation_graph(opts(ReportFormat::Dot));
-        assert!(graph.truncated);
-        assert!(graph.nodes.len() <= MAX_GRAPH_NODES);
-
-        let dot = report.render(opts(ReportFormat::Dot)).unwrap();
-        assert!(dot.contains("truncated: true"));
-        let graphml = report.render(opts(ReportFormat::GraphMl)).unwrap();
-        assert!(graphml.contains("<data key=\"truncated\">true</data>"));
-    }
-
-    #[test]
-    fn component_kind_is_classified_by_extension() {
-        assert_eq!(component_kind("https://x.test/app.js"), "script");
-        assert_eq!(component_kind("https://x.test/app.mjs?v=2"), "script");
-        assert_eq!(component_kind("https://x.test/style.css"), "stylesheet");
-        assert_eq!(component_kind("https://x.test/app.js.map"), "sourcemap");
-        assert_eq!(component_kind("https://x.test/"), "document");
-        assert_eq!(component_kind("https://x.test/about"), "document");
-    }
-
-    #[test]
-    fn technology_links_directly_to_its_location_only() {
-        let mission = Mission::new("graph", Scope::new(vec!["x.test".into()], vec![]), vec![]);
-        let sid = mission.id;
-        let page = "https://x.test/";
-        let tech = Finding::new(
-            sid,
-            FindingKind::Technology,
-            None,
-            "React (frontend)",
-            Confidence::High,
-            Provenance::new(Source::Html, Some(page.into())),
-        );
-        let endpoint = Finding::new(
-            sid,
-            FindingKind::Endpoint,
-            Some("/api/search".into()),
-            "GET /api/search",
-            Confidence::High,
-            Provenance::new(Source::JsAst, Some(page.into())),
-        );
-        let report = SessionReport::build(
-            mission,
-            vec![tech, endpoint],
-            vec![Endpoint::new(
-                "https://x.test/api/search",
-                Method::Get,
-                Source::JsAst,
-            )],
-        );
-        let graph = report.relation_graph(opts(ReportFormat::Dot));
-        let doc = component_key(page);
-        let framework = framework_key("React (frontend)");
-        let ep = "endpoint:GET https://x.test/api/search".to_owned();
-        assert_eq!(graph.nodes[&doc].kind, "document");
-        assert_eq!(graph.nodes[&framework].kind, "framework");
-        assert!(graph
-            .edges
-            .contains(&(doc.clone(), framework.clone(), "detected_on")));
-        // No transitivity: the technology is never chained onward to an
-        // endpoint the same location also reveals.
-        assert!(!graph
-            .edges
-            .iter()
-            .any(|(from, to, _)| from == &framework && to == &ep));
-        assert!(!graph
-            .edges
-            .iter()
-            .any(|(from, to, _)| from == &ep && to == &framework));
-    }
-}
+mod tests;

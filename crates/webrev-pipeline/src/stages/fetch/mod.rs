@@ -5,6 +5,8 @@
 //! This is the only stage that performs network I/O. It is a *source* stage: it
 //! derives work from `ctx.mission.seeds` and ignores its input channel.
 
+#[cfg(test)]
+mod comparison_tests;
 mod discovery;
 mod request;
 mod scheduler;

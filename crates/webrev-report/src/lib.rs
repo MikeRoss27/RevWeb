@@ -19,5 +19,6 @@ pub mod summary;
 pub mod text;
 
 pub use format::{RenderOptions, ReportFormat, ScopeFilter};
+pub use graph::{GraphNode, RelationGraph};
 pub use json::SessionReport;
 pub use summary::Summary;

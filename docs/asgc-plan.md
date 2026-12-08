@@ -48,6 +48,33 @@ intuition algorithmique non mesurée — c'est la règle déjà en vigueur dans 
 projet (voir `docs/roadmap.md`, qui documente systématiquement limites et
 tests pour chaque feature).
 
+**Comparaison locale**. Un test du vrai `FetchStage` sert six ressources en
+loopback, avec une référence répétée et un lien hors périmètre. Les deux
+stratégies récupèrent cinq ressources distinctes avec un budget de cinq.
+`best-first` atteint le script et décale une page de navigation. Avec un
+budget de six, les deux atteignent les six ressources. Le serveur observe
+au plus deux requêtes simultanées, zéro doublon et zéro requête hors
+périmètre. Une annulation reçue pendant la requête initiale laisse cette
+vague se terminer et empêche le départ de la suivante.
+
+```sh
+cargo test --locked -p webrev-pipeline same_fixture_compares_budget_scope_concurrency_and_cancellation -- --nocapture
+```
+
+Dernière exécution de la petite fixture en profil de test. Budget de cinq, BFS 64,61 ms et
+`best-first` 64,55 ms. Budget de six, BFS 81,51 ms et `best-first` 80,37 ms.
+Ces durées proviennent d'une seule exécution sur un serveur qui attend
+15 ms par requête.
+
+**Mesure sur le profil site**. Un binaire dev unique a exécuté 20 paires sur
+120 pages locales et leurs scripts, avec un budget de 96 ressources par scan.
+BFS atteint un p95 de 357,9 ms et un pic RSS de 41 856 Kio. `best-first`
+atteint 481,0 ms et 41 924 Kio. Les deux ensembles de ressources sont
+stables au fil des répétitions. BFS récupère 89 pages et 7 scripts, et
+`best-first` 85 pages et 11 scripts. La sélection des ressources contribue
+au coût mesuré. Les résultats décrivent ce binaire et cette fixture.
+Voir [le protocole et les résultats bruts](../benchmarks/performance/2026-12-02/schedulers-local/README.md).
+
 ## 3. Ce qu'on construit maintenant (P0)
 
 ### 3.1 Frontière de priorité (scheduler)
@@ -90,8 +117,9 @@ typé en parallèle du graphe de relations déjà exporté par `webrev-report`
 - Nouvelles relations `loads` (page → script), `links_to` (page → page),
   `maps_to` (script → source map) — dérivées des findings déjà collectés
   par `html.rs`/`sourcemaps.rs`, sans nouvelle passe de découverte ni
-  nouveau stage pipeline. C'est une lecture directe de la provenance que
-  webrev enregistre déjà, pas un second système.
+  nouveau stage pipeline. Une cible HTTP(S) absolue réutilise le nœud
+  du composant quand la même URL figure dans la provenance, ce qui permet
+  de continuer la navigation depuis la ressource chargée.
 - Bornes `MAX_GRAPH_NODES`/`MAX_GRAPH_EDGES` (5 000 / 20 000) : au-delà, le
   graphe est marqué `truncated` plutôt que de grossir sans limite, visible
   dans le DOT (`// truncated: true`) et le GraphML
@@ -112,29 +140,38 @@ typé en parallèle du graphe de relations déjà exporté par `webrev-report`
   composant révèle aussi — cette transitivité avait déjà été explicitement
   écartée (`docs/roadmap.md`, §4, "Non fait") et ce choix est respecté ici.
 
-**Pas fait (reporté)** : les nœuds `Document`/`NetworkObservation`/
-`Finding` comme types *distincts* dans le modèle de données (aujourd'hui
-`component` reste une seule structure de nœud, seul son `kind` varie), les
-relations `Imports`/`References`/`ObservedDuring`/`Contains`/`ProducedBy`
-(`NetworkObservation` notamment: les findings `WebSocketFrame` n'ont pas
-d'association connue à la page qui a ouvert le socket — l'ajouter serait
-deviner une relation, pas la lire), et surtout
-une structure *construite pendant le crawl* plutôt que *dérivée au moment
-du rapport*. Le graphe reste un calcul sur `SessionReport` (findings +
-endpoints déjà stockés), pas une structure vivante dans
-`webrev-storage` — cohérent avec "sessions en mémoire", mais ça veut dire
-qu'aucun consommateur temps réel (TUI "Graph tab" du plan d'origine) ne
-peut encore s'y brancher pendant un scan en cours. À reprendre seulement si
-un besoin concret apparaît (ex. la TUI veut vraiment un onglet Graph live).
+**Fait (TUI)**. À la fin de chaque scan, le contrôleur dérive le graphe du
+`SessionReport` de la session en mémoire. L'onglet Graph affiche les nœuds
+filtrables et les relations entrantes et sortantes du nœud sélectionné. Il
+utilise les niveaux de preuve des endpoints, masque les identifiants
+sensibles dans les libellés et signale la troncature du graphe.
+
+**Fait (navigation)**. Les relations sont sélectionnables au clavier.
+L'ouverture d'une relation sélectionne le nœud voisin et suspend le filtre
+si nécessaire. Le retour restaure le filtre, le nœud et la relation
+sélectionnés. Le test TUI couvre un aller-retour entre script et endpoint.
+
+**Fait (provenance Chromium)**. Une page attribuée par CDP est reliée à
+l'endpoint HTTP exact par `requests` ou au WebSocket par
+`initiates_websocket`. Le graphe associe le couple méthode et URL complète
+avant de masquer les libellés, ce qui distingue des captures affichées sous le
+même libellé. Voir [la documentation Chromium](browser-observation.md).
+
+Le calcul du graphe reste déclenché à la fin du scan. Les types distincts
+`Document`, `NetworkObservation` et `Finding` et les relations
+`Imports`, `References`, `ObservedDuring`, `Contains` et `ProducedBy`
+restent à l'étude. Les findings Chromium peuvent porter une URL de page
+quand CDP fournit une association. Une vue actualisée pendant le scan
+reste à envisager selon l'usage de l'onglet.
 
 ## 4. Ce qu'on reporte et pourquoi (P1/P2)
 
 | Capacité | Statut | Raison |
 | --- | --- | --- |
-| Adaptateurs frameworks (Next.js, React, Nuxt…) | P1, premier incrément fait (Next.js) | Valeur réelle mais indépendant de l'ASGC ; se branche sur `webrev-extract` sans dépendre du scheduler |
-| Browser Engine 2.0 (DOM/accessibility/state fingerprint) | P1, premier incrément fait (couverture des clics) | `webrev-browser` existe déjà et fonctionne (clic→endpoint, frames WS) ; à étendre, pas à réécrire |
+| Adaptateurs frameworks (Next.js, React, Nuxt…) | P1, Next.js et Nuxt livrés | Traitement des artefacts structurés dans `webrev-extract` |
+| Browser Engine 2.0 (DOM/accessibility/state fingerprint) | P1, couverture des clics et provenance de page livrées | Les détails TUI et les rapports JSON et texte affichent les associations fournies par CDP |
 | Protocol Intelligence (gRPC-Web, WebTransport…) | P2 | Valeur incertaine sans cas d'usage concret observé sur une cible réelle |
-| Secret Intelligence refonte (`engine.rs`, `confidence.rs`...) | P2 | Le module actuel (`webrev-extract/src/extractors/secrets/`) fonctionne ; à faire évoluer seulement si le baseline montre des faux positifs/négatifs mesurés |
+| Secret Intelligence | Règle des valeurs courtes affinée | Le test ciblé passe de cinq faux positifs à zéro. Le diagnostic SDC conserve deux faux négatifs |
 
 ### 4.1 Adaptateur Next.js (`webrev-extract/src/extractors/endpoints/nextjs.rs`)
 
@@ -157,12 +194,15 @@ parse donc pas en bloc, seulement la forme `"<path>": [` de chaque entrée de
 page de premier niveau. Une forme de manifeste non reconnue (futur format
 Next.js) ne produit simplement aucun finding ; rien n'est inventé.
 
-**Pas fait (reporté)** : React / Nuxt / autres frameworks (aucun n'expose un
-équivalent aussi direct et structuré que `__BUILD_MANIFEST` — Nuxt a
-`__NUXT__` mais pour l'état hydraté, pas une liste de routes ; nécessiterait
-son propre adaptateur dédié, pas une généralisation du code Next.js). Pas de
-fetch proactif du build manifest quand il n'est pas déjà lié en `<script
-src>` (changerait le comportement du crawler, hors scope de cet incrément).
+**Nuxt**. L'adaptateur JSON lit les chemins concrets du tableau
+`prerendered` et l'identifiant d'un manifeste d'application
+`…/builds/meta/<id>.json` fourni au pipeline. Le schéma et l'identifiant du
+fichier sont vérifiés. Le résultat couvre les routes prérendues de l'artefact.
+Le test de registre utilise un manifeste produit par Nuxt 4.2.2.
+Voir [le catalogue des extracteurs](extractors.md).
+
+L'évaluation de React et des autres frameworks dépend d'artefacts structurés
+qui permettent de justifier les observations.
 
 ### 4.2 Browser Engine — couverture des clics (`webrev-browser/src/dynamic.rs`)
 
@@ -365,30 +405,34 @@ Standards : cargo fmt, cargo clippy --workspace --all-targets --all-features
 ## 7. Checklist réduite
 
 **Fondations**
-- [ ] Baseline BFS mesuré et reproductible
+- [x] Référence BFS mesurée sur une fixture locale reproductible
 - [ ] Config TOML (si besoin réel identifié pendant l'audit — pas par
       anticipation)
 
 **Scheduler (P0)**
-- [ ] Frontière `BinaryHeap` + stratégies `bfs`/`best-first`
+- [x] Frontière `BinaryHeap` + stratégies `bfs`/`best-first`
+- [x] Comparaison locale à budgets identiques avec mesure de la couverture,
+      déduplication, périmètre, concurrence et annulation entre vagues
+- [x] Latence et RSS mesurées sur le profil site, en paires et à binaire fixe
 - [ ] Budgets partagés inchangés sous les deux stratégies
 - [ ] Fairness anti-starvation testée
 - [ ] Revue humaine avant de continuer
 
-**Graphe (P0, après revue du scheduler)**
+**Graphe (P0)**
 - [x] Nœuds/arêtes typés, bornés dès le premier commit (`resource` +
       `loads`/`links_to`/`maps_to`, bornes `MAX_GRAPH_NODES`/
       `MAX_GRAPH_EDGES`, marqueur `truncated`)
 - [x] Export compatible avec `webrev-report` DOT/GraphML existant (étendu en
       place, pas un second système)
+- [x] Onglet Graph dans la TUI, actualisé en fin de scan
+- [x] Navigation vers les nœuds voisins avec retour à la sélection précédente
+- [x] Liens entre document et endpoint HTTP ou WebSocket attribué par Chromium
 - [ ] Nœuds `Document`/`Framework`/`NetworkObservation` distincts, relations
       `Imports`/`References`/`ObservedDuring`/`Contains`/`ProducedBy`
-- [ ] Structure vivante pendant le crawl (actuellement dérivée au rendu du
-      rapport) — à ne reprendre que si un consommateur temps réel concret
-      (ex. TUI) en a besoin
+- [ ] Structure vivante pendant le crawl, à envisager selon l'usage de l'onglet
 
 **Différé (P1/P2, non lancé sans décision explicite)**
-- [ ] Adaptateurs frameworks
+- [x] Adaptateurs Next.js et Nuxt
 - [ ] Browser Engine 2.0 (extension, pas réécriture)
 - [ ] Protocol Intelligence
 - [ ] Refonte Secret Intelligence

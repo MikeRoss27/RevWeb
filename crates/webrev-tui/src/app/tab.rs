@@ -8,18 +8,20 @@ pub enum Tab {
     Vulnerabilities,
     Secrets,
     Technologies,
+    Graph,
     Logs,
     Status,
 }
 
 impl Tab {
     /// All tabs, in display order.
-    pub const ALL: [Tab; 7] = [
+    pub const ALL: [Tab; 8] = [
         Tab::Endpoints,
         Tab::Findings,
         Tab::Vulnerabilities,
         Tab::Secrets,
         Tab::Technologies,
+        Tab::Graph,
         Tab::Logs,
         Tab::Status,
     ];
@@ -32,6 +34,7 @@ impl Tab {
             Tab::Vulnerabilities => "Vulns",
             Tab::Secrets => "Secrets",
             Tab::Technologies => "Tech",
+            Tab::Graph => "Graph",
             Tab::Logs => "Logs",
             Tab::Status => "Status",
         }

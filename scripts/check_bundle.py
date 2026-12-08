@@ -63,7 +63,29 @@ def main():
         assert result.returncode != 0, 'corrupt bundle accepted'
         assert 'Checksum mismatch' in result.stdout + result.stderr
         assert before == {name: digest(installed / name) for name in names}
-    print('Native bundle: install/version/hash checks passed; corruption rejected before replacement.')
+
+        if os.name != 'nt':
+            manifest = bundle / 'SHA256SUMS'
+            manifest.unlink()
+            result = subprocess.run(command, capture_output=True, text=True)
+            assert result.returncode != 0, 'bundle without manifest accepted'
+            assert 'Missing bundle checksum manifest' in result.stderr
+            assert before == {name: digest(installed / name) for name in names}
+
+            # A matching checksum cannot guarantee that a binary starts on this host.
+            tui = bundle / 'bin' / names[1]
+            tui.write_text('#!/bin/sh\nexit 99\n', encoding='ascii')
+            manifest.write_text(
+                ''.join(f'{digest(bundle / "bin" / name)}  bin/{name}\n' for name in names),
+                encoding='ascii',
+            )
+            result = subprocess.run(command, capture_output=True, text=True)
+            assert result.returncode != 0, 'broken executable accepted'
+            assert 'Version check failed: webrev-tui' in result.stderr
+            assert before == {name: digest(installed / name) for name in names}
+            assert not list(installed.glob('.webrev-install.*')), 'staged binaries were left behind'
+
+    print('Native bundle: install/version/hash checks passed; invalid input rejected before replacement.')
 
 
 if __name__ == '__main__':

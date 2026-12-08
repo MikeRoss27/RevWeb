@@ -230,7 +230,7 @@ Launches the interactive terminal UI and auto-starts a static scan. Keys:
 | `g` / `Home`, `G` / `End` | Jump to top / bottom (bottom re-enables follow) |
 | `/` | Filter the active list (type to narrow, `Enter` apply, `Esc` clear) |
 | `o` | Toggle severity ordering of the Endpoints/Findings list |
-| `Enter` | Open/close the detail overlay for the selected endpoint/finding |
+| `Enter` | Open or close record details. In Graph, focus the relations or open the selected neighbor. |
 | `s` | Start a static scan |
 | `d` | Start a dynamic scan |
 | `a` | Run active checks over captured endpoints + seeds (authorized targets only) |
@@ -247,6 +247,18 @@ confirmed). The latest active coverage appears
 in Status. Details include structured probe observations, proof limits, severity,
 confidence, full evidence and source; use arrows to scroll long details. Scans
 run one at a time and the UI returns to ready when each task finishes.
+
+The Graph tab shows relationships from the completed session. Press `/` to
+filter nodes by label or kind, and use the list navigation keys to select a
+node. The details pane shows incoming and outgoing links and the evidence
+tier for an endpoint when available. Press `Enter` to focus the relations,
+`↑` or `↓` to select one, and `Enter` again to open its neighbor. If the
+neighbor is hidden by the filter, opening it clears the filter temporarily.
+From the node list, `Esc` returns to the previous node and restores its
+filter and selected relation. From the relations pane, `Esc` first returns
+focus to the node list. The tab refreshes
+after each scan, masks credentials in displayed labels, and marks graphs
+whose node or edge count exceeded the configured bound.
 
 ### `report`
 

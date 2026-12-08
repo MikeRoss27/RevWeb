@@ -38,6 +38,8 @@ Listed by descending priority (higher runs first):
 | `sourcemap` | 60 | JS | `sourceMappingURL` references. |
 | `tech` | 55 | HTML + JS | Technology/framework/BaaS/server fingerprints (body + URL + response headers). |
 | `graphql` | 52 | HTML + JS | Named GraphQL operations, plus a flag when a shipped `IntrospectionQuery`/`__schema` signals the endpoint is worth probing manually. |
+| `nextjs` | 51 | HTML + JS | Next.js page paths and build ID from embedded data and build manifests. |
+| `nuxt` | 51 | JSON | Build ID and concrete prerendered paths from a Nuxt application manifest at `…/builds/meta/<id>.json`. |
 | `routes` | 50 | HTML + JS | SPA routes (`path: "/…"`, `<Route path>`). |
 | `params` | 48 | HTML + JS | Query names, JSON keys, form field names. |
 | `config` | 47 | JS | Embedded config objects/constants whose key reads as a flag or setting (`featureFlag`, `DEBUG_MODE`, `apiVersion`, …) bound to a literal (swc AST). |
@@ -49,6 +51,20 @@ Listed by descending priority (higher runs first):
 | `ghost` | 40 | JS | "Ghost endpoints" — endpoints/targets inside a client-side access or feature gate (`if (user.isAdmin)`, `if (flags.beta)`, role checks); joins them to the surface plus a note naming the condition that hid them. |
 | `wasm` | 39 | WASM | Recovers the host↔module boundary from a fetched `.wasm` binary: import/export section entries (low-confidence `config` findings) and endpoint-shaped strings found in data segments (low-confidence `endpoint` findings). No execution, disassembly or decompilation — section metadata and literal strings only. |
 
+The AST extractor reports concatenations that start with a known relative
+path as medium-confidence route templates when a component is unresolved.
+For example, `fetch("../resources/" + name + ".json")` yields
+`../resources/{}.json`. A `{}` component marks an unknown runtime value.
+Concrete request exports and probe target selection skip these templates.
+
+The AST can also follow a local variable initialized with one of these
+templates into a later `fetch(variable)` call, including reads inside later
+callbacks. The analysis requires a single declaration of that spelling and
+only supported reads as direct `fetch` arguments. Reassignments, shadowing
+and reads whose initialization order is uncertain are excluded. The check
+is conservative across the file. Other uses of the same name or of `fetch`
+can prevent the alias from being reported.
+
 Note: the **fetch stage** (in `webrev-pipeline`) additionally fetches and parses
 source maps and re-injects the recovered original sources as JS content, so the
 extractors above run over the un-minified code too. It also follows
@@ -57,6 +73,12 @@ so manifests and service workers get crawled even though neither is a
 `<script src>` or `<a href>`. Responses whose URL ends in `.wasm` or whose
 `Content-Type` is `application/wasm` are read as raw bytes (never decoded as
 UTF-8 text) and fed to the `wasm` extractor above instead of the HTML/JS ones.
+
+The Nuxt adapter reads an application manifest supplied as scan input, such as
+a known manifest URL provided as the seed. It matches the manifest ID against
+the filename and reads the `prerendered` array. The `matcher` object identifies
+the schema and describes route rules. The reported routes cover the prerendered
+paths listed by the build. The fixture was generated with Nuxt 4.2.2.
 
 ## URL normalization
 
@@ -118,6 +140,13 @@ credential against its provider. The `sk-` rule requires a word boundary and a
 random-looking suffix of at least 32 characters; CSS utilities such as
 `mask-image-radial-to-color` must not become critical secret findings. The same
 candidate filter applies to the assignment and entropy passes.
+
+The short named-assignment pass matches the whole credential property name.
+This keeps a recognized name such as `accessToken` eligible and skips a
+benign suffix such as `themeToken`. The targeted negative fixture went from
+five false positives to zero. The pinned SDC diagnostic held at three true
+positives, zero false positives, two false negatives and three true
+negatives. These measurements describe the fixtures exercised.
 
 ## Adding an extractor
 

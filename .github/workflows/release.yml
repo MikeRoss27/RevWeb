@@ -61,9 +61,8 @@ jobs:
         working-directory: dist
         run: |
           ls -l
-          sha256sum -- * | grep -v 'SHA256SUMS$' > SHA256SUMS.all
-          mv SHA256SUMS.all SHA256SUMS
-          cat SHA256SUMS
+          sha256sum -- webrev-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
       # Build provenance attestations are not available for private repositories
       # on this plan; they switch on if the repository becomes public.
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

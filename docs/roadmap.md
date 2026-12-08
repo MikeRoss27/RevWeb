@@ -191,25 +191,25 @@ capacités déjà présentes.
       source, via `provenance.location`) → endpoint (`reveals`) et composant →
       paramètre (`mentions_parameter`), plus endpoint → paramètre
       (`probed_parameter`) quand une sonde active (`Idor`/`Vulnerability`)
-      porte un nom de paramètre. **Non fait** : aucun lien route client ↔
-      endpoint (le modèle actuel n'a pas de finding "route" relié
-      explicitement ou implicitement à une URL d'API — ce serait une
-      corrélation inventée) ni endpoint ↔ technologie : les findings
-      `Technology` portent bien une provenance (fichier/URL où la stack a été
-      détectée), mais ce n'est pas câblé dans `relation_graph` — relier un
-      composant qui "reveals" un
-      endpoint au même composant qui "uses" une techno donnerait une
-      transitivité endpoint→techno trop indirecte pour être présentée comme
-      une relation observée plutôt que déduite ; laissé pour une itération
-      future plutôt que fait à moitié. Pas d'intégration Neo4j live (hors scope,
-      différente classe de fonctionnalité) ; DOT/GraphML suffisent comme
-      "format exploitable" au sens de la roadmap. La redaction (`--redact`)
-      s'applique au graphe comme aux autres formats (labels masqués via le
-      même `SessionReport::redacted()`). Tests unitaires couvrant les
+      porte un nom de paramètre. Les findings `Technology` relient la
+      technologie au composant où elle a été détectée. Un lien route client ↔
+      endpoint ou endpoint ↔ technologie demande une preuve propre à cette
+      relation. Les observations Chromium attribuées relient leur page à
+      l'endpoint exact (`requests` ou `initiates_websocket`). Le masquage
+      (`--redact`) s'applique aux libellés après établissement des liens.
+      Tests unitaires couvrant les
       relations attendues, l'absence de relations non prouvées, l'échappement
       DOT/XML et le déterminisme de sortie.
       `crates/webrev-report/src/graph.rs`, `crates/webrev-report/src/format.rs`,
       `crates/webrev-cli/src/cli.rs`
+- [x] **Onglet Graph dans la TUI**. Après chaque scan, l'onglet affiche le
+      graphe de la session en mémoire. La liste se filtre par libellé ou type.
+      Le panneau de détail présente les relations entrantes et sortantes,
+      ainsi que le niveau de preuve des endpoints. Les libellés sont masqués
+      selon les règles de redaction du rapport et la vue signale la troncature.
+      Voir [les commandes de l'onglet](usage.md#tui).
+- [x] **Navigation de nœud en nœud**. Sélectionner une relation, ouvrir le
+      nœud voisin et revenir à la sélection d'origine, filtre compris.
 - [x] **Score de confiance par endpoint** (2026-10-20) — `EndpointConfidence`
       (`inferred` < `static` < `observed`) distingue "vu en trafic live" >
       "vu en JS statique/HTML/manifest" > "deviné par normalisation de

@@ -13,9 +13,10 @@ use ratatui::{
 };
 
 pub(super) fn render_body(frame: &mut Frame, area: Rect, app: &mut App) {
-    if app.tab == Tab::Status {
-        frame.render_widget(status_panel(app), area);
-        return;
+    match app.tab {
+        Tab::Status => return frame.render_widget(status_panel(app), area),
+        Tab::Graph => return super::graph::render(frame, area, app),
+        _ => {}
     }
 
     let visible = app.visible_items();
@@ -137,7 +138,7 @@ fn styled_item(tab: Tab, line: &str) -> ListItem<'static> {
         | Tab::Vulnerabilities
         | Tab::Secrets
         | Tab::Technologies => severity_styled(owned),
-        Tab::Status => Span::from(owned),
+        Tab::Graph | Tab::Status => Span::from(owned),
     };
     ListItem::new(Line::from(span))
 }

@@ -3,7 +3,7 @@ source: crates/webrev-tui/src/ui/tests.rs
 expression: "snapshot(&mut app, w, h)"
 ---
 ┌  <_  webrev  ·  snapshot ──────────────────────────────────────────── v0.1.0 ┐
-│ Endpoints · Findings · Vulns · Secrets · Tech · Logs · Status                │
+│ Endpoints · Findings · Vulns · Secrets · Tech · Graph · Logs · Status        │
 └──────────────────────────────────────────────────────────────────────────────┘
 ┌ Endpoints (0) ───────────────────────────────────────────────────────────────┐
 │                                                                              │

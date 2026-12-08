@@ -1,0 +1,8 @@
+{"source":"basic/error-after-response.any.js","expected_url_fragment":"bad-chunk-encoding.py","rationale":"Fetches a literal relative URL and tests when the streamed body fails."}
+{"source":"basic/response-url.sub.any.js","expected_url_fragment":"/ada","rationale":"Checks the response URL after fetching a path received through a function parameter."}
+{"source":"basic/stream-response.any.js","expected_url_fragment":"trickle.py","rationale":"Fetches a streamed response using the test harness resource directory."}
+{"source":"response/response-headers-guard.any.js","expected_url_fragment":"data.json","rationale":"Fetches a JSON response and tests its immutable headers."}
+{"source":"response/response-blob-realm.any.js","expected_url_fragment":null,"rationale":"Constructs a response inside an iframe using an inline document."}
+{"source":"response/response-from-stream.any.js","expected_url_fragment":null,"rationale":"Constructs responses from local ReadableStream instances."}
+{"source":"response/response-init-contenttype.any.js","expected_url_fragment":null,"rationale":"Constructs responses locally to check their inferred Content-Type."}
+{"source":"response/response-static-redirect.any.js","expected_url_fragment":null,"rationale":"Constructs redirect responses and inspects Location without requesting it."}

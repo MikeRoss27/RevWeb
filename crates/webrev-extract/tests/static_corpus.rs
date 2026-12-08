@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use serde_json::Value;
 use webrev_core::{Finding, FindingKind, SessionId};
@@ -166,5 +167,76 @@ fn labeled_static_corpus_metrics() {
     eprintln!("static corpus v1: {total} cases; ambiguous labels excluded from binary metrics");
     for ((detector, split), counts) in metrics {
         eprintln!("{detector} [{split}]: {}", counts.metrics());
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct WptCase {
+    source: String,
+    expected_url_fragment: Option<String>,
+    rationale: String,
+}
+
+#[test]
+fn wpt_fetch_endpoint_metrics() {
+    wpt_metrics("", "WPT Fetch", 5);
+}
+
+#[test]
+fn wpt_fetch_holdout_endpoint_metrics() {
+    wpt_metrics("holdout", "WPT Fetch holdout", 4);
+}
+
+fn wpt_metrics(sample: &str, description: &str, cases_per_label: usize) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../benchmarks/external-endpoints/wpt-fetch-v1")
+        .join(sample);
+    let manifest = std::fs::read_to_string(root.join("cases.jsonl")).unwrap();
+    let mut cases = BTreeSet::new();
+    let mut metrics = BTreeMap::<_, Counts>::new();
+    for line in manifest.lines() {
+        let case: WptCase = serde_json::from_str(line).unwrap();
+        assert!(
+            cases.insert(case.source.clone()),
+            "duplicate {}",
+            case.source
+        );
+        assert!(!case.rationale.is_empty());
+        let input = ExtractInput::new(
+            SessionId::new(),
+            Some(format!("https://example.test/fetch/api/{}", case.source)),
+            ContentKind::JavaScript,
+            std::fs::read_to_string(root.join(&case.source)).unwrap(),
+        );
+        for detector in ["js_ast_endpoint", "js_regex_endpoint"] {
+            let found = extractor(detector).extract(&input);
+            let detected = found.iter().any(|finding| {
+                finding.kind == FindingKind::Endpoint
+                    && case.expected_url_fragment.as_ref().is_none_or(|fragment| {
+                        finding
+                            .url
+                            .as_ref()
+                            .is_some_and(|url| url.contains(fragment))
+                    })
+            });
+            let label = if case.expected_url_fragment.is_some() {
+                "positive"
+            } else {
+                "negative"
+            };
+            if detected != (label == "positive") {
+                eprintln!("WPT endpoint mismatch {}: {detector} {label}", case.source);
+            }
+            metrics
+                .entry(detector)
+                .or_default()
+                .observe(label, detected);
+        }
+    }
+    assert_eq!(cases.len(), cases_per_label * 2);
+    for (detector, counts) in metrics {
+        assert_eq!(counts.tp + counts.fn_, cases_per_label);
+        assert_eq!(counts.tn + counts.fp, cases_per_label);
+        eprintln!("{description} [{detector}]: {}", counts.metrics());
     }
 }

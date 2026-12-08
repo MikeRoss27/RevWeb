@@ -47,6 +47,11 @@ pub(super) fn render_header(frame: &mut Frame, area: Rect, app: &App) {
             .bg(PRIMARY)
             .add_modifier(Modifier::BOLD),
     );
+    let tabs = if area.width < 72 {
+        tabs.padding("", "")
+    } else {
+        tabs
+    };
     frame.render_widget(tabs, area);
 }
 
@@ -79,9 +84,12 @@ pub(super) fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
             ])
         }
     };
-    let help = Line::from(
-        "? keys · Tab views · / filter · Enter detail · s/d/a scans · r report · q quit",
-    )
+    let help = Line::from(match app.tab {
+        Tab::Graph if app.graph.details_focused => "↑↓ relation · Enter open · Esc nodes",
+        Tab::Graph if app.graph_can_go_back() => "Enter relations · Esc previous node · / filter",
+        Tab::Graph => "↑↓ select node · Enter relations · / filter · Tab views",
+        _ => "? keys · Tab views · / filter · Enter detail · s/d/a scans · r report · q quit",
+    })
     .dim();
     let footer = Paragraph::new(vec![top, help]).block(Block::bordered().title(" status "));
     frame.render_widget(footer, area);
