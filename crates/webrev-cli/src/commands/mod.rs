@@ -108,6 +108,7 @@ async fn write_session_report(
     mission: &Mission,
     storage: &dyn webrev_storage::Storage,
     args: &ScanArgs,
+    interrupted: bool,
 ) -> anyhow::Result<()> {
     let (path, redact) = (args.report.as_path(), args.redact);
     let findings = storage.findings_by_session(mission.id).await?;
@@ -116,8 +117,8 @@ async fn write_session_report(
     if path == std::path::Path::new("-") {
         report::write_stdout(&report.export_json(redact)?)?;
     } else {
-        output::show(&report, output::ShowOpts::from_args(args))?;
-        std::fs::write(path, report.export_json(redact)?)?;
+        output::show(&report, output::ShowOpts::from_args(args, interrupted))?;
+        report::write_file(path, &report.export_json(redact)?)?;
         crate::progress::note!("report written to {}", path.display());
         warn_if_raw(redact);
     }

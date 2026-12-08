@@ -32,14 +32,17 @@ if (!$BinaryDir) {
         if ([version]$Matches[1] -lt [version]'1.89.0') {
             throw 'Rust 1.89+ is required. Run rustup update stable.'
         }
+        $targetDir = $env:CARGO_TARGET_DIR
+        if (!$targetDir) { $targetDir = $env:CARGO_BUILD_TARGET_DIR }
+        if (!$targetDir) { $targetDir = 'target' }
         Push-Location $projectRoot
         try {
-            & cargo build --release --locked --package webrev-cli --package webrev-tui
+            & cargo build --release --locked --target-dir $targetDir --package webrev-cli --package webrev-tui
             if ($LASTEXITCODE -ne 0) {
                 throw 'Build failed. Check Visual Studio C++ tools/CMake/NASM; see docs/installation.md.'
             }
+            $BinaryDir = (Resolve-Path -LiteralPath (Join-Path $targetDir 'release')).Path
         } finally { Pop-Location }
-        $BinaryDir = Join-Path $projectRoot 'target/release'
     }
 }
 $BinaryDir = (Resolve-Path -LiteralPath $BinaryDir).Path

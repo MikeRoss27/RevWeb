@@ -24,10 +24,12 @@ pub(super) struct ShowOpts {
     pub limit: Option<usize>,
     /// Terminal columns to fit target-controlled text into; `None` for pipes.
     pub width: Option<usize>,
+    /// The caller stopped the scan before completion.
+    interrupted: bool,
 }
 
 impl ShowOpts {
-    pub(super) fn from_args(args: &crate::cli::ScanArgs) -> Self {
+    pub(super) fn from_args(args: &crate::cli::ScanArgs, interrupted: bool) -> Self {
         Self {
             limit: (!args.all).then_some(args.limit),
             width: if std::io::stdout().is_terminal() {
@@ -35,6 +37,7 @@ impl ShowOpts {
             } else {
                 None
             },
+            interrupted,
         }
     }
 }
@@ -136,10 +139,19 @@ fn render_doc(report: &SessionReport, opts: ShowOpts) -> Doc {
         .collect();
     let mut out = Doc::default();
     out.blank();
+    let title = if opts.interrupted {
+        "SCAN INTERRUPTED"
+    } else {
+        "SCAN COMPLETE"
+    };
     out.push(
-        Tone::Title,
+        if opts.interrupted {
+            Tone::Warn
+        } else {
+            Tone::Title
+        },
         format!(
-            "SCAN COMPLETE  {}",
+            "{title}  {}",
             terminal_text(&redact_url(&report.mission.name))
         ),
     );
@@ -380,8 +392,20 @@ mod tests {
     const FULL: ShowOpts = ShowOpts {
         limit: None,
         width: None,
+        interrupted: false,
     };
     use webrev_core::{Confidence, Mission, Provenance, Scope, Source};
+
+    #[test]
+    fn interrupted_summary_labels_partial_results() {
+        let report = report_with(&[]);
+        let interrupted = ShowOpts {
+            interrupted: true,
+            ..FULL
+        };
+        assert!(render(&report, interrupted).contains("SCAN INTERRUPTED"));
+        assert!(render(&report, FULL).contains("SCAN COMPLETE"));
+    }
 
     #[test]
     fn leads_precede_surface_and_target_controls_are_escaped() {
@@ -496,7 +520,7 @@ mod tests {
         ]);
         let some = ShowOpts {
             limit: Some(1),
-            width: None,
+            ..FULL
         };
         assert!(render(&report, some).contains("+ 2 more"));
         assert!(!render(&report, FULL).contains("more ("));
@@ -507,8 +531,8 @@ mod tests {
         let url = "https://example.test/aaaa/bbbb/cccc/dddd/eeee/ffff/gggg/hhhh/final.js";
         let report = report_with(&[(FindingKind::Endpoint, url)]);
         let narrow = ShowOpts {
-            limit: None,
             width: Some(50),
+            ..FULL
         };
         let text = render(&report, narrow);
         let row = text

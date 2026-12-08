@@ -2,6 +2,8 @@
 //! `webrev report`: convert or filter an existing JSON report.
 
 use crate::cli::{ConfidenceSel, ReportArgs, ScopeSel, SeveritySel};
+use anyhow::Context;
+use std::path::Path;
 use webrev_core::{Confidence, Severity};
 use webrev_report::{RenderOptions, ScopeFilter, SessionReport};
 
@@ -30,7 +32,6 @@ fn render_options(args: &ReportArgs) -> RenderOptions {
 }
 
 pub fn run(args: ReportArgs) -> anyhow::Result<()> {
-    use anyhow::Context;
     let body = std::fs::read(&args.input)
         .with_context(|| format!("reading JSON report {}", args.input.display()))?;
     let report: SessionReport = serde_json::from_slice(&body)
@@ -39,7 +40,7 @@ pub fn run(args: ReportArgs) -> anyhow::Result<()> {
 
     match args.output {
         Some(path) => {
-            std::fs::write(&path, &rendered)?;
+            write_file(&path, &rendered)?;
             // Informational: keep stdout clean for piping, so this goes to stderr.
             eprintln!("report written to {}", path.display());
             super::warn_if_raw(args.redact);
@@ -49,6 +50,10 @@ pub fn run(args: ReportArgs) -> anyhow::Result<()> {
         None => write_stdout(&rendered)?,
     }
     Ok(())
+}
+
+pub(super) fn write_file(path: &Path, body: &str) -> anyhow::Result<()> {
+    std::fs::write(path, body).with_context(|| format!("writing report {}", path.display()))
 }
 
 /// Ensure a final newline without a blank JSONL row; broken pipes exit cleanly.
