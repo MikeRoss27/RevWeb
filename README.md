@@ -120,36 +120,23 @@ investigation and `--active` adds security probes. The TUI exposes all three mod
 
 ## Install
 
-For local-file analysis and JSON reports, see the [WebRev Passive edition](docs/passive.md).
+### WebRev Passive 0.2.0
 
-### Linux x86-64 (prebuilt)
-
-On Linux x86-64 with glibc, this downloads the
-[v0.1.0 release](https://github.com/MikeRoss27/RevWeb/releases/tag/v0.1.0)
-over HTTPS, verifies the pinned SHA-256 before extraction, and installs
-`webrev` and `webrev-tui` in `~/.local/bin`.
+**Linux x86-64** · Installs `webrev-passive` in `~/.local/bin`.
 
 ```sh
-(
-  set -eu
-  [ "$(uname -s):$(uname -m)" = Linux:x86_64 ] || {
-    printf '%s\n' 'This bundle requires Linux x86-64 with glibc.' >&2
-    exit 1
-  }
-  work_dir=$(mktemp -d)
-  trap 'rm -r -- "$work_dir"' EXIT
-  cd "$work_dir"
-  bundle=webrev-0.1.0-x86_64-unknown-linux-gnu
-  release_url=https://github.com/MikeRoss27/RevWeb/releases/download/v0.1.0
-  curl -q --proto '=https' --proto-redir '=https' -fsSL \
-    -o "$bundle.tar.gz" "$release_url/$bundle.tar.gz"
-  printf '%s  %s\n' \
-    d3e7cdc901f711e934edd4234b4a6bcd02a0faf4c084131f6ae3d945117c6d6e \
-    "$bundle.tar.gz" | sha256sum -c -
-  tar -xzf "$bundle.tar.gz"
-  sh "$bundle/scripts/install.sh"
-)
+curl -fsSLo install.sh https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.0/install.sh && sh install.sh
 ```
+
+**Windows x64** · Download and extract the ZIP, then run `webrev-passive.exe`.
+[Windows ZIP](https://github.com/MikeRoss27/RevWeb/releases/download/passive-v0.2.0/webrev-passive-0.2.0-x86_64-pc-windows-msvc.zip)
+
+Run `webrev-passive index.html > report.json`. [Passive edition guide](docs/passive.md)
+
+### WebRev CLI and TUI
+
+The published CLI and TUI release is [v0.1.0](https://github.com/MikeRoss27/RevWeb/releases/tag/v0.1.0).
+See the [installation guide](docs/installation.md) for portable bundles and source builds.
 
 ### Build from source
 
