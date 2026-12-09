@@ -142,4 +142,37 @@ rule uses the maximum of all those load samples.
 
 ## Results
 
-To be appended after the six invocations and the pooling run.
+All six invocations were clean: no exclusion, no failed scan (360 scans, 0
+failures), largest observed 1-minute load 1.73 (limit 4), no anomalous baseline
+RSS. Findings were stable in every run: 574 (baseline) and 760 (current).
+
+| Invocation | Seed | p95 base → current | Δ p95 (single invocation) | RSS max base → current | Δ RSS max | Max load |
+|---|---|---:|---:|---|---:|---:|
+| invocation01 | 2026120901 | 29.384 → 38.610 ms | +31.4% | 20,312 → 22,720 KiB | +11.9% | 1.73 |
+| invocation02 | 2026120902 | 30.548 → 36.998 ms | +21.1% | 19,904 → 22,720 KiB | +14.1% | 1.38 |
+| invocation03 | 2026120903 | 31.011 → 37.711 ms | +21.6% | 20,752 → 22,496 KiB | +8.4% | 1.45 |
+| invocation04 | 2026120904 | 31.716 → 37.295 ms | +17.6% | 20,076 → 22,512 KiB | +12.1% | 1.30 |
+| invocation05 | 2026120905 | 29.610 → 36.783 ms | +24.2% | 20,744 → 22,572 KiB | +8.8% | 1.10 |
+| invocation06 | 2026120906 | 29.989 → 36.932 ms | +23.2% | 19,896 → 22,556 KiB | +13.4% | 1.16 |
+
+Pooled over the six invocations (180 runs per revision, 2 000 two-level
+bootstrap draws, seed 20261019; `pooled-all-06.json`):
+
+| Metric | Base → current | Δ (95% CI) | Limit | Frozen rule |
+|---|---|---:|---:|---|
+| p95 | 30.359 → 37.295 ms | **+22.8% (+18.5% .. +28.3%)** | +20% | **FAIL** (upper bound > +20%) |
+| median time | – | +25.7% (+22.5% .. +27.6%) | – | indicative |
+| RSS median | – | +16.6% (+16.0% .. +17.7%) | – | – |
+| RSS max | 20,752 → 22,720 KiB | +9.5% | +25% | pass |
+
+**Verdict: the frozen PASS rule is not met.** The pooled 95% upper bound of the
+p95 ratio is +28.3%, above +20% (the point estimate, +22.8%, is itself above
+the line), so the performance checkbox stays unchecked in `goal.md` even
+though RSS max (+9.5%) is inside +25%. Batch C was the final confirmatory
+look; no follow-up batch was run.
+
+Comparison with the earlier pool (2026-10-19, current `6b33d8d`): +15.2%
+(+12.2% .. +18.5%) on 360 runs. The measured current revision has since moved
+to v0.2.2 (`36227fd`), and the pooled p95 delta is larger here; this batch
+does not attribute the difference to any individual change.
+
