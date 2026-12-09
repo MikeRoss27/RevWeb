@@ -155,6 +155,9 @@ def main() -> int:
                     help="prebuilt baseline binary; skips the baseline checkout and build")
     ap.add_argument("--current-bin", type=pathlib.Path,
                     help="prebuilt current binary; skips the current build")
+    ap.add_argument("--current-source-commit",
+                    help="commit the prebuilt current binary was built from; recorded "
+                         "next to the HEAD of the runner checkout (default: HEAD)")
     ap.add_argument("--max-load", type=float, default=0.0,
                     help="wait (bounded to 15 minutes) for the 1-minute load average to drop "
                          "below this before measuring; 0 disables the wait")
@@ -211,6 +214,15 @@ def main() -> int:
             sequence = ["baseline", "current"] * args.runs
             rng.shuffle(sequence)
             binaries = {"baseline": baseline_bin, "current": current_bin}
+            load_samples: list[float] = []
+            stop_sampling = threading.Event()
+
+            def sample_load() -> None:
+                while not stop_sampling.wait(2):
+                    load_samples.append(os.getloadavg()[0])
+
+            sampler = threading.Thread(target=sample_load, daemon=True)
+            sampler.start()
             # Unmeasured warm-up: the first runs of a freshly built binary page it in
             # from a cold or partly evicted page cache, which shifted baseline RSS by
             # several MiB between otherwise identical invocations.
@@ -223,6 +235,7 @@ def main() -> int:
                                     "--delay-max-ms", "0", "--report", str(temp / f"warm-{label}-{warm}.json")],
                                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             for index, label in enumerate(sequence):
+                load_before = os.getloadavg()[0]
                 report = temp / f"report-{index}.json"
                 command = [str(binaries[label]), "static", "--seed",
                            f"http://127.0.0.1:{port}/", "--scope", "127.0.0.1",
@@ -243,12 +256,15 @@ def main() -> int:
                     except (ValueError, OSError):
                         pass
                 rows.append({"order": index, "revision": label,
+                             "loadavg_1m_before": load_before,
                              "loadavg_1m_after": os.getloadavg()[0],
                              "exit_code": exit_code, "wall_seconds": elapsed,
                              "max_rss_kib": rss_kb, "report_valid": report_ok,
                              "finding_count": findings})
                 if exit_code != 0 or not report_ok:
                     raise RuntimeError(f"unstable/invalid run: {rows[-1]}")
+            stop_sampling.set()
+            sampler.join(timeout=5)
             server.shutdown()
             server.server_close()
 
@@ -268,15 +284,23 @@ def main() -> int:
                     "failures": sum(r["exit_code"] != 0 for r in sample),
                 }
             b, c = summaries["baseline"], summaries["current"]
+            current_head = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+            current_source = subprocess.check_output(
+                ["git", "rev-parse", args.current_source_commit or "HEAD"],
+                cwd=ROOT, text=True).strip()
+            worktree_status = subprocess.check_output(
+                ["git", "status", "--porcelain"], cwd=ROOT, text=True)
             result = {
                 "schema": 1, "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                 "baseline_ref": args.baseline_ref,
+                "seed": args.seed,
                 "baseline_commit": subprocess.check_output(
                     ["git", "rev-parse", args.baseline_ref], cwd=ROOT, text=True).strip(),
-                "current_commit": subprocess.check_output(
-                    ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-                "worktree_dirty": bool(subprocess.check_output(
-                    ["git", "status", "--porcelain"], cwd=ROOT, text=True).strip()),
+                "current_commit": current_head,
+                "current_source_commit": current_source,
+                "worktree_dirty": bool(worktree_status.strip()),
+                "worktree_status_porcelain": worktree_status,
                 "environment": {"os": platform.platform(), "machine": platform.machine(),
                                 "processor": platform.processor(), "cpu_count": os.cpu_count(),
                                 "rustc": subprocess.check_output(["rustc", "-V"], text=True).strip(),
@@ -291,6 +315,18 @@ def main() -> int:
                            "runtime": "native monotonic clock around fork/exec/wait4 includes scanner process startup; excludes builds and launcher startup",
                            "p95": "nearest rank", "rss": "native C parent fork/exec/wait4 ru_maxrss, scanner process peak in KiB; excludes inherited Python high-water mark"},
                 "summaries": summaries,
+                "binaries": {
+                    label: {"path": str(binaries[label]),
+                            "sha256": summaries[label]["binary_sha256"]}
+                    for label in ("baseline", "current")
+                },
+                "load_samples_1m": {
+                    "count": len(load_samples),
+                    "min": min(load_samples) if load_samples else None,
+                    "median": statistics.median(load_samples) if load_samples else None,
+                    "max": max(load_samples) if load_samples else None,
+                    "samples": load_samples,
+                },
                 "relative_change": {
                     "runtime_p95_percent": (c["runtime_p95_seconds"] / b["runtime_p95_seconds"] - 1) * 100,
                     "max_rss_percent": (c["max_rss_kib_max"] / b["max_rss_kib_max"] - 1) * 100,

@@ -1,0 +1,73 @@
+{
+  "invocations_total": 6,
+  "invocations_clean": 6,
+  "excluded": [],
+  "runs_per_revision": 180,
+  "max_load_limit": 4.0,
+  "seed": 20261019,
+  "iterations": 2000,
+  "p95_percent": {
+    "estimate": 22.848089586906852,
+    "ci95": [
+      18.51677887542578,
+      28.33659209158199
+    ]
+  },
+  "median_time_percent": {
+    "estimate": 25.693910150810282,
+    "ci95": [
+      22.494733241216625,
+      27.626079609604105
+    ]
+  },
+  "rss_median_percent": {
+    "estimate": 16.638188808201626,
+    "ci95": [
+      15.985885372112918,
+      17.68619875509767
+    ]
+  },
+  "rss_max_percent": 9.48342328450269,
+  "p95_ms": {
+    "baseline": 30.358722,
+    "current": 37.29511
+  },
+  "anomalous_baseline_invocations": [],
+  "per_invocation_p95_percent": [
+    {
+      "name": "results.json",
+      "seed": 2026120901,
+      "p95_percent": 31.39861686773393
+    },
+    {
+      "name": "results.json",
+      "seed": 2026120902,
+      "p95_percent": 21.11553107975821
+    },
+    {
+      "name": "results.json",
+      "seed": 2026120903,
+      "p95_percent": 21.602938665530736
+    },
+    {
+      "name": "results.json",
+      "seed": 2026120904,
+      "p95_percent": 17.589054094620394
+    },
+    {
+      "name": "results.json",
+      "seed": 2026120905,
+      "p95_percent": 24.226405678845133
+    },
+    {
+      "name": "results.json",
+      "seed": 2026120906,
+      "p95_percent": 23.15283792907412
+    }
+  ],
+  "legacy_criterion": {
+    "invocations_over_limit": 5,
+    "of": 6
+  },
+  "verdict": "fail"
+}
