@@ -85,8 +85,28 @@ cp /tmp/opencode/shared-target/release/webrev /tmp/opencode/batch-c-bins/webrev-
 
 The baseline lockfile is the current one, copied before the build exactly as
 `benchmark_performance.py` does when it builds the baseline itself; Cargo then
-rewrites it for the baseline manifests. The post-build lockfile diff and any
-external-package version changes are recorded in the results section.
+rewrites it for the baseline manifests.
+
+Built binaries (fixed for all invocations, reused through `--baseline-bin` /
+`--current-bin`):
+
+| Binary | Source commit | SHA-256 | Size |
+|---|---|---|---|
+| `webrev-baseline-61b843d` | `61b843d` | `e1c80a7cd16b98701d9cb4320aa2e2aad2d9e8164689a2285eb606fe93cede6b` | 21,990,024 B |
+| `webrev-current-36227fd` | `36227fd` | `d68df154e787292c28be8760984b11d6a288948a9605f324db29250c8d005206` | 24,031,136 B |
+
+Disk: `/tmp` had 6.0 GiB free before the builds and 4.7 GiB after both
+(shared `CARGO_TARGET_DIR`). Both build worktrees were at their pinned
+commits; the only working-tree change was the deliberately copied
+`Cargo.lock` in the baseline worktree (the current build worktree was clean).
+
+Dependency note: the two manifests do not resolve to the same external
+versions. After the baseline build its lock has 403 packages and the current
+lock 411; 35 package entries differ, mostly the SWC family pinned by the
+manifests (baseline `swc_core` 82.2.0, current 85.1.1), plus the local
+workspace crates and packages added since `61b843d` (`clap_complete`,
+`terminal_size`, `tokio-tungstenite`, `insta`, ...). This is inherent to
+comparing the two pinned commits; it is recorded rather than hidden.
 
 ## Exact measurement commands
 
