@@ -1,0 +1,7 @@
+{"date": "2026-12-09", "decision": "negative", "id": "fixture/dom-negative-1", "rationale": "The sink is textContent, which does not interpret markup.", "reviewer": "reviewer-a"}
+{"date": "2026-12-09", "decision": "negative", "id": "fixture/dom-negative-2", "rationale": "Only textContent receives the tainted value.", "reviewer": "reviewer-a"}
+{"date": "2026-12-09", "decision": "positive", "id": "fixture/dom-positive-1", "rationale": "location.hash is assigned to innerHTML with no sanitizer.", "reviewer": "reviewer-a"}
+{"date": "2026-12-09", "decision": "positive", "id": "fixture/dom-positive-2", "rationale": "The q parameter reaches document.write unsanitized.", "reviewer": "reviewer-a"}
+{"date": "2026-12-09", "decision": "positive", "id": "fixture/endpoint-multi", "rationale": "fetch('/api/v2/items?page=1') is a concrete network destination.", "reviewer": "reviewer-a"}
+{"date": "2026-12-09", "decision": "negative", "id": "fixture/secret-negative", "rationale": "The key comes from the environment, not a literal.", "reviewer": "reviewer-a"}
+{"date": "2026-12-09", "decision": "positive", "id": "fixture/secret-positive", "rationale": "A live-looking API key literal is hardcoded.", "reviewer": "reviewer-a"}

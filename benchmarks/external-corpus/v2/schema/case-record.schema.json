@@ -1,0 +1,88 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://webrev.invalid/benchmarks/external-corpus/v2/case-record.schema.json",
+ "title": "External corpus case record (v2)",
+ "description": "One labelled case. A case is a unit of evaluation: one file, or a multi-file project when the detector under test has a declared multi-file mode. The record is detector-independent; expected_output describes the expected finding without containing detector output.",
+ "type": "object",
+ "required": ["id", "source_repo", "source_commit", "files", "license", "detector", "expected_output", "label", "rationale", "reviewer", "date"],
+ "additionalProperties": false,
+ "properties": {
+  "id": {
+   "type": "string",
+   "minLength": 1,
+   "pattern": "^[A-Za-z0-9][A-Za-z0-9._@+-]*(/[A-Za-z0-9][A-Za-z0-9._@+-]*)*$",
+   "description": "Stable case id, unique in the corpus. Slash-separated segments, no whitespace, no '..'."
+  },
+  "source_repo": {
+   "type": "string",
+   "minLength": 1,
+   "description": "Upstream repository or dataset name, e.g. 'owner/name'."
+  },
+  "source_commit": {
+   "type": "string",
+   "minLength": 1,
+   "description": "Exact pinned revision of the source: a 40-hex git commit when the source is a git repository, otherwise the version or revision recorded by its manifest (for example an npm version)."
+  },
+  "files": {
+   "type": "array",
+   "minItems": 1,
+   "description": "Every file needed to evaluate the case, with the SHA-256 of its exact bytes.",
+   "items": {
+    "type": "object",
+    "required": ["path", "sha256"],
+    "additionalProperties": false,
+    "properties": {
+     "path": {"type": "string", "minLength": 1, "description": "Path relative to the corpus source root."},
+     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    }
+   }
+  },
+  "license": {
+   "type": "string",
+   "minLength": 1,
+   "description": "Licence of the upstream source, or 'none declared' when that is the documented state."
+  },
+  "detector": {
+   "type": "string",
+   "enum": ["dom_xss_flow", "js_ast_endpoint", "js_regex_endpoint", "http_parameters", "secrets", "open_redirect", "ssrf"],
+   "description": "Detector under test. Metrics are kept separate per detector."
+  },
+  "expected_output": {
+   "type": "string",
+   "minLength": 1,
+   "description": "What a correct detector should report, in behavioural terms, without naming a detector implementation or containing a predicted finding."
+  },
+  "label": {
+   "type": "string",
+   "enum": ["positive", "negative", "ambiguous", "fixed", "background", "inconclusive"],
+   "description": "Ground-truth label. Only positive and negative enter binary metrics; the others are excluded and reported separately."
+  },
+  "rationale": {
+   "type": "string",
+   "minLength": 1,
+   "description": "Why this label follows from the source alone."
+  },
+  "reviewer": {
+   "type": "string",
+   "minLength": 1,
+   "description": "Person or process that produced the label. 'pending' when no review has happened."
+  },
+  "date": {
+   "type": "string",
+   "format": "date",
+   "description": "ISO date the label was recorded."
+  },
+  "family": {
+   "type": "string",
+   "description": "Project or template family used for splits. Cases in one family never straddle a held-out boundary."
+  },
+  "source_class": {
+   "type": "string",
+   "description": "Declared source class for the coverage matrix (advisory, dataset, challenge, scanner, library, test suite, ...)."
+  },
+  "notes": {
+   "type": "string",
+   "description": "Free-form provenance or limitation note."
+  }
+ }
+}

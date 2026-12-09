@@ -1,0 +1,20 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://webrev.invalid/benchmarks/external-corpus/v2/review-record.schema.json",
+ "title": "Blind review record (v2)",
+ "description": "One reviewer's independent decision on one case. The reviewer sees the source and the labelling guide, never detector output or an earlier label. Only the fields below are accepted, so a pasted finding or case label is rejected.",
+ "type": "object",
+ "required": ["id", "reviewer", "decision", "rationale", "date"],
+ "additionalProperties": false,
+ "properties": {
+  "id": {"type": "string", "minLength": 1},
+  "reviewer": {"type": "string", "minLength": 1, "description": "Named reviewer; a second automated agent does not count as independent."},
+  "decision": {
+   "type": "string",
+   "enum": ["positive", "negative", "ambiguous", "untested", "refused", "errored"],
+   "description": "Binary decisions are positive and negative. The others are excluded from kappa and binary metrics and reported separately."
+  },
+  "rationale": {"type": "string", "minLength": 1, "description": "Evidence from the source: the source, sink, sanitizer, endpoint, parameter or credential observed."},
+  "date": {"type": "string", "format": "date"}
+ }
+}

@@ -523,6 +523,28 @@ proviennent de la même révision d’un projet indépendant. WebRev a sélectio
 les fichiers et annoté les cas. Le critère de représentativité et de revue
 indépendante reste ouvert.
 
+**Protocole corpus v2 (2026-12-09) :** décision du propriétaire d'interpréter
+« représentatif » comme « représentatif des classes de sources déclarées ».
+`benchmarks/external-corpus/v2/` contient le protocole pré-enregistré
+(`README.md`), la matrice de couverture, le split held-out gelé et le kit de
+revue aveugle. La matrice (`coverage-matrix.md`) inventorie, détecteur par
+détecteur et source par source, les labels et les cas mono/multi-fichiers qui
+existent réellement (DOM XSS, endpoints AST et regex, paramètres HTTP, secrets,
+open redirect) et liste les trous : aucun cadre d'échantillonnage, aucun corpus
+externe pour SSRF ou les paramètres HTTP, négatifs DOM XSS concentrés dans
+`sak3y` (un seul labelleur), revue indépendante inexistante. Le split held-out
+(`holdout/manifest.json`, 297 cas réservés) est choisi par famille de projet ou
+de source, pas par snippet, et chaque cas réservé porte son SHA-256 ; il doit
+rester non lu pendant le tuning et n'être scoré qu'une fois. Le kit
+(`scripts/corpus_review.py`, tests dans `scripts/`) exporte les cas sans sortie
+de détecteur, importe les labels, calcule le kappa de Cohen par détecteur et
+valide les schémas ; le guide de labellisation définit source, sink, sanitizer,
+endpoint, paramètre et credential. **Aucune revue humaine indépendante n'a
+encore eu lieu et aucun kappa n'existe.** Les cas du split ont déjà été
+exécutés auparavant : ce n'est pas un held-out intact. Un second agent IA ne
+compte pas comme relecteur indépendant, donc le critère reste décoché. Aucun
+détecteur n'a été modifié et aucun code tiers n'est commité.
+
 **Objectifs de performance :**
 - Surcoût de temps d'exécution p95 ≤ 20 %.
 - Augmentation de mémoire maximale ≤ 25 %.
