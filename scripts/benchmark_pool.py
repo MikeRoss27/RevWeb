@@ -36,7 +36,15 @@ def load_invocation(path: pathlib.Path) -> dict:
     rows = data["raw_runs"]
     return {
         "name": path.name,
-        "max_load": max(r["loadavg_1m_after"] for r in rows),
+        "seed": data.get("seed"),
+        # The protocol excludes an invocation when the 1-minute load reached 4
+        # at any point during it: keep the per-run samples taken before and
+        # after each scan, and the continuous sampler when the invocation has
+        # one, and take their maximum.
+        "max_load": max(
+            [r["loadavg_1m_after"] for r in rows]
+            + [r.get("loadavg_1m_before", 0.0) for r in rows]
+            + (data.get("load_samples_1m", {}).get("samples") or [])),
         "failures": sum(r["exit_code"] != 0 for r in rows),
         "time": {rev: [r["wall_seconds"] for r in rows if r["revision"] == rev]
                  for rev in ("baseline", "current")},
@@ -125,7 +133,8 @@ def judge(invocations: list[dict], max_load: float = 4.0) -> dict:
                         for rev in ("baseline", "current")}
     report["anomalous_baseline_invocations"] = anomalous_baselines(clean)
     report["per_invocation_p95_percent"] = [
-        {"name": i["name"], "p95_percent": _ratio_percent([i], percentile95)} for i in clean]
+        {"name": i["name"], "seed": i.get("seed"),
+         "p95_percent": _ratio_percent([i], percentile95)} for i in clean]
     report["legacy_criterion"] = {
         "invocations_over_limit": sum(
             row["p95_percent"] > P95_LIMIT for row in report["per_invocation_p95_percent"]),
