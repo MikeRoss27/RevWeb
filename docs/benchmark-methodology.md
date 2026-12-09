@@ -539,6 +539,39 @@ root cause of this corpus's GHSA misses. No change on `sak3y`,
 `pwnfunction`, `domdig` or `npm`, and no regression in the existing
 cross-module link tests (`modules/tests_links.rs`).
 
+### External corpus v2 protocol: documented scope and blind review (2026-12-09)
+
+`benchmarks/external-corpus/v2/` records the owner decision to read the Step 5
+"representative external corpus" item as **representative of the declared
+source classes**, not of web applications. It adds protocol and inventory; it
+does not run the detector and does not copy third-party code.
+
+- `README.md` is the pre-registered protocol: case record schema, blind review
+  (reviewers see source and labelling guide, never detector output or an
+  earlier label), third-reviewer adjudication, Cohen's kappa per detector,
+  exclusion rules (`fixed`, `background`, `ambiguous` and `inconclusive` out of
+  binary metrics; `untested`, `refused` and `errored` reported separately), a
+  family-level held-out split, one-shot scoring, and no pooling across sources.
+- `coverage-matrix.md` inventories what exists, detector by source type by
+  label by single/multi-file: DOM XSS, endpoint AST/regex, HTTP parameters,
+  secrets and open redirect. It records the gaps explicitly: no sampling
+  frame, no independent label review, thin DOM XSS negatives, a single external
+  endpoint project, no external HTTP-parameter or SSRF corpus, and active
+  detectors outside the static matrix.
+- `holdout/manifest.json` freezes 297 cases by project or source family (not
+  by snippet), each with its file SHA-256 and a case digest; `freeze.py
+  --check` re-derives it. Families are reserved by a fixed hash rule, with a
+  minimum of one family per detector. Every case had already run through the
+  detector, so this is a freeze for future tuning, not a pristine holdout.
+- `labelling-guide.md`, `schema/`, `fixtures/`, and `scripts/corpus_review.py`
+  with `scripts/test_corpus_review.py` form the review kit: blind packet
+  export, validated label import, per-detector kappa, and schema validation,
+  all stdlib-only and covered by the CI Python test job.
+
+No independent human review has happened and no kappa value exists. The Step 5
+item stays unchecked: a second automated agent does not count as an independent
+reviewer, and the documented-scope interpretation still lacks a sampling frame.
+
 ### Native paired performance measurement (2026-10-17)
 
 The final integrated candidate in

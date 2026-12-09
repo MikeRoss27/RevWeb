@@ -1,0 +1,7 @@
+{"date": "2026-12-09", "decision": "negative", "id": "fixture/dom-negative-1", "rationale": "textContent is safe.", "reviewer": "reviewer-b"}
+{"date": "2026-12-09", "decision": "negative", "id": "fixture/dom-negative-2", "rationale": "textContent is safe.", "reviewer": "reviewer-b"}
+{"date": "2026-12-09", "decision": "positive", "id": "fixture/dom-positive-1", "rationale": "Hash reaches innerHTML.", "reviewer": "reviewer-b"}
+{"date": "2026-12-09", "decision": "negative", "id": "fixture/dom-positive-2", "rationale": "The snippet does not show where payload is written; document.write is on a different line.", "reviewer": "reviewer-b"}
+{"date": "2026-12-09", "decision": "positive", "id": "fixture/endpoint-multi", "rationale": "Literal fetch URL in the client module.", "reviewer": "reviewer-b"}
+{"date": "2026-12-09", "decision": "negative", "id": "fixture/secret-negative", "rationale": "No literal secret.", "reviewer": "reviewer-b"}
+{"date": "2026-12-09", "decision": "negative", "id": "fixture/secret-positive", "rationale": "The value looks like a test placeholder, not a real credential.", "reviewer": "reviewer-b"}
