@@ -10,6 +10,17 @@
 //! depth and kind, candidates are still served oldest-first rather than
 //! starved indefinitely. There is no learned/adaptive scoring here: see
 //! `docs/asgc-plan.md` for why that is deliberately out of scope for now.
+//!
+//! # What the ordering guarantees, and what it does not
+//!
+//! Guaranteed: one total, deterministic order `(depth, kind, discovery seq)`.
+//! Within a single `(depth, kind)` tier service is FIFO, and a finite frontier
+//! always drains completely. Not guaranteed: fairness *across* tiers. A deeper
+//! candidate is never aged or promoted, so it can wait behind an arbitrary
+//! amount of shallower work and, once `max_pages` is exhausted, never be served
+//! at all. In a bounded crawl the wait is finite (each depth level's supply is
+//! finite once shallower fetches stop), but "finite" is not "served within the
+//! budget".
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
@@ -167,22 +178,56 @@ mod tests {
     }
 
     #[test]
-    fn best_first_never_starves_an_old_deep_candidate_behind_endless_shallow_scripts() {
-        // Fairness check: a candidate's age (seq) only ever breaks ties
-        // within the same (depth, hint) — it cannot promote a deep
-        // candidate over a shallower one. This is intentional: depth order
-        // is the crawler's actual budget-bounding signal (`max_depth`), so
-        // "fairness" here means determinism within a tier, not starvation
-        // avoidance across tiers.
+    fn best_first_within_a_tier_is_fifo_across_interleaved_pushes() {
+        // The fairness guarantee the design actually provides: among
+        // candidates with the same (depth, hint), service is oldest-first,
+        // no matter how many better-tier candidates are pushed between them.
         let mut f = Frontier::new(CrawlerStrategy::BestFirst);
-        f.push(cand("old-deep", 2), ResourceHint::Script, 0);
-        for i in 1..20u64 {
-            f.push(cand("new-shallow", 0), ResourceHint::Script, i);
+        f.push(cand("link-old", 1), ResourceHint::Link, 0);
+        f.push(cand("script-old", 1), ResourceHint::Script, 1);
+        f.push(cand("link-new", 1), ResourceHint::Link, 2);
+        f.push(cand("script-new", 1), ResourceHint::Script, 3);
+        let order: Vec<_> = std::iter::from_fn(|| f.pop()).map(|c| c.url).collect();
+        assert_eq!(order, ["script-old", "script-new", "link-old", "link-new"]);
+    }
+
+    #[test]
+    fn best_first_drains_a_finite_frontier_completely() {
+        // Priority only reorders, it never drops: with a finite queue every
+        // candidate is eventually popped exactly once. This says nothing
+        // about how long one waits while new better-tier work keeps arriving.
+        let mut f = Frontier::new(CrawlerStrategy::BestFirst);
+        for seq in 0..64u64 {
+            let depth = (seq % 4) as usize;
+            let hint = if seq % 3 == 0 {
+                ResourceHint::Script
+            } else {
+                ResourceHint::Link
+            };
+            f.push(cand(&format!("u{seq}"), depth), hint, seq);
         }
-        // All 19 shallow candidates drain before the single deep one.
-        for _ in 0..19 {
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(c) = f.pop() {
+            assert!(seen.insert(c.url));
+        }
+        assert_eq!(seen.len(), 64);
+    }
+
+    #[test]
+    fn best_first_does_not_age_deep_candidates_across_tiers() {
+        // Honest limit, pinned on purpose rather than claimed as a guarantee:
+        // `seq` only breaks ties inside one (depth, hint) tier. However old a
+        // deep candidate is, it gets no promotion while shallower work keeps
+        // arriving. In a bounded crawl this cannot loop forever (each depth
+        // level's supply is finite once shallower fetches stop), but the page
+        // budget can be exhausted before the deep candidate is ever served.
+        let mut f = Frontier::new(CrawlerStrategy::BestFirst);
+        f.push(cand("old-deep", 3), ResourceHint::Script, 0);
+        for seq in 1..=32u64 {
+            f.push(cand("new-shallow", 0), ResourceHint::Link, seq);
             assert_eq!(f.pop().unwrap().url, "new-shallow");
         }
+        // Once the shallow supply stops, the deep candidate is served.
         assert_eq!(f.pop().unwrap().url, "old-deep");
     }
 }

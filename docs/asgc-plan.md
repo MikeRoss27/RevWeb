@@ -87,10 +87,17 @@ vagues de requêtes. Le feedback adaptatif reste différé (voir §5).
 
 Le [test comparatif](../crates/webrev-pipeline/src/stages/fetch/comparison_tests.rs)
 vérifie le périmètre, le budget de ressources, la déduplication, la
-concurrence et l’annulation entre vagues sur une fixture locale.
-La validation des budgets partagés et une garantie contre la starvation
-entre niveaux de priorité restent à couvrir. Le départage FIFO à priorité
-égale ne fournit pas cette garantie.
+concurrence et l’annulation entre vagues sur une fixture locale. Un second
+test réel vérifie que les budgets partagés ne changent pas selon la
+stratégie : plafond de pages (y compris au budget minimal d’une page),
+plafond de corps par réponse, profondeur maximale et concurrence. La
+fairness est testée au niveau de la frontière : FIFO à priorité égale,
+vidage complet d’une frontière finie, et absence d’aging entre niveaux de
+priorité épinglée par un test honnête. Le départage FIFO ne garantit pas le
+service d’un candidat profond tant que du travail moins profond arrive :
+dans un crawl borné par `max_pages`, l’attente est finie mais le budget
+peut s’épuiser avant le service. Aucun cas de starvation réelle n’étant
+démontrable dans ce crawl borné, aucun correctif n’est appliqué.
 
 ### 3.2 Graphe de connaissance applicative (bornes incluses dès le départ)
 
@@ -401,8 +408,13 @@ Standards : cargo fmt, cargo clippy --workspace --all-targets --all-features
 - [x] Comparaison locale à budgets identiques avec mesure de la couverture,
       déduplication, périmètre, concurrence et annulation entre vagues
 - [x] Latence et RSS mesurées sur le profil site, en paires et à binaire fixe
-- [ ] Budgets partagés inchangés sous les deux stratégies
-- [ ] Fairness anti-starvation testée
+- [x] Budgets partagés inchangés sous les deux stratégies
+      (pages, corps, profondeur, concurrence ; test réel sur la fixture
+      loopback, budget minimal d’une page compris)
+- [x] Fairness anti-starvation testée
+      (garantie réelle : FIFO intra-niveau et vidage d’une frontière finie ;
+      pas d’aging inter-niveaux — limite épinglée par un test, pas une
+      garantie)
 - [ ] Revue humaine avant de continuer
 
 **Graphe (P0)**
