@@ -74,6 +74,25 @@ cargo test -p webrev-cli --test ephemeral --locked \
 The default tests require no external target. Sessions remain in memory and
 detected secrets are visible by default; exports are written directly.
 
+## Per-extractor timing
+
+Set `WEBREV_EXTRACTOR_TIMING=1` to have `webrev scan` and `webrev static` print
+a per-extractor timing table on stderr at the end of the static pass:
+
+```text
+extractor timing:
+  js-ast       javascript      4 calls     12.345 ms
+  html         html            1 calls      1.234 ms
+  total                       5 calls     13.579 ms
+```
+
+Rows are grouped by extractor name and content kind (`html`, `javascript`,
+`json`, `wasm`), hottest first; each shows its call count and summed wall time.
+Timing is off by default and adds no clock reads to the extraction path when
+unset. It is independent of `--progress`, and `--quiet` still silences the
+table like every other note. Use it to attribute extraction cost to a specific
+extractor before optimizing one.
+
 ## Distribution
 
 `install.ps1` and `install.sh` build both binaries once from a source checkout,

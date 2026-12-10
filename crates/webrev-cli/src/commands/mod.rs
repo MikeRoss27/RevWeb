@@ -20,6 +20,26 @@ use webrev_tui::TuiOptions;
 /// Default attack-surface rows in the scan summary (`--limit`).
 pub const SUMMARY_LIMIT: usize = 8;
 
+/// Build the default extractor registry, enabling per-extractor timing when
+/// `WEBREV_EXTRACTOR_TIMING=1`.
+fn extractor_registry() -> std::sync::Arc<webrev_extract::ExtractorRegistry> {
+    let mut registry = webrev_extract::ExtractorRegistry::with_defaults();
+    if crate::progress::extractor_timing_enabled() {
+        registry.enable_timing();
+    }
+    std::sync::Arc::new(registry)
+}
+
+/// Print the per-extractor timing table on stderr when timing was enabled.
+fn note_extractor_timings(registry: &webrev_extract::ExtractorRegistry) {
+    use crate::progress::note;
+    if let Some(timings) = registry.timings() {
+        for line in timings.lines() {
+            note!("{line}");
+        }
+    }
+}
+
 /// `--fail-on` tripped: the scan itself succeeded but found something at or
 /// above the requested severity. `main` maps this to exit status 3.
 #[derive(Debug)]

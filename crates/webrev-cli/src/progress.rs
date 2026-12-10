@@ -81,6 +81,15 @@ pub fn quiet() -> bool {
     CONFIG.get().is_some_and(|c| c.1)
 }
 
+/// Environment variable that enables the end-of-scan per-extractor timing
+/// table. `1` enables it; anything else (or unset) leaves it off.
+pub const EXTRACTOR_TIMING_ENV: &str = "WEBREV_EXTRACTOR_TIMING";
+
+/// `true` when per-extractor timing was requested on the environment.
+pub fn extractor_timing_enabled() -> bool {
+    std::env::var(EXTRACTOR_TIMING_ENV).is_ok_and(|value| value == "1")
+}
+
 /// Informational status line on stderr, silenced by `--quiet`.
 macro_rules! note {
     ($($arg:tt)*) => {

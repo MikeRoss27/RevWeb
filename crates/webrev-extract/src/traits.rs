@@ -5,7 +5,7 @@ use webrev_core::{Finding, SessionId};
 
 /// What flavour of content an [`ExtractInput`] carries, so extractors can
 /// cheaply opt out of inputs they do not understand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ContentKind {
     /// An HTML document.
     Html,
@@ -15,6 +15,19 @@ pub enum ContentKind {
     Json,
     /// A WebAssembly binary module.
     Wasm,
+}
+
+impl ContentKind {
+    /// Lower-case label used in diagnostics (e.g. the extractor timing table).
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Html => "html",
+            Self::JavaScript => "javascript",
+            Self::Json => "json",
+            Self::Wasm => "wasm",
+        }
+    }
 }
 
 /// One unit of content handed to the registry.
