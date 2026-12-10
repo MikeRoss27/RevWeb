@@ -53,6 +53,16 @@ pub(super) async fn fetch_sourcemap_json(
     if !scope.allows(&abs) {
         return None;
     }
+    // Same non-destructive guard as crawl links: a sourceMappingURL is an
+    // attacker-controlled reference and must not turn into a GET to /logout.
+    if let Some(keyword) = crate::active::destructive_keyword(&abs) {
+        tracing::info!(
+            url = %webrev_core::redact_url(&abs),
+            keyword,
+            "source map refused: looks state-changing"
+        );
+        return None;
+    }
     fetch_with_retry(client, &abs, max_body_bytes)
         .await
         .ok()
