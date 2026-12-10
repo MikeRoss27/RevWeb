@@ -56,6 +56,15 @@ pub(super) fn resolve_url(base: &str, href: &str) -> Option<String> {
     Some(format!("{dir}/{href}"))
 }
 
+/// Parse and canonicalize a URL with the exact WHATWG rules the HTTP stack
+/// (`reqwest`/Chromium) uses, so the string that is scope-checked is the
+/// string that is requested. `None` means it must not be requested.
+pub(super) fn canonical_url(url: &str) -> Option<String> {
+    reqwest::Url::parse(url)
+        .ok()
+        .map(|parsed| parsed.as_str().to_owned())
+}
+
 /// Collect the first capture group of every match (used for `<script src>` and
 /// `<a href>` discovery).
 pub(super) fn capture_group1(re: &Regex, html: &str) -> Vec<String> {
@@ -87,6 +96,10 @@ pub(super) fn enqueue(
 ) {
     for href in hrefs {
         let Some(abs) = resolve_url(base, href).map(|u| strip_fragment(&u)) else {
+            continue;
+        };
+        // Judge and enqueue the URL exactly as the HTTP stack will parse it.
+        let Some(abs) = canonical_url(&abs) else {
             continue;
         };
         if scope.allows(&abs) && !visited.contains(&abs) {

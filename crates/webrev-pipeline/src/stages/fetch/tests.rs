@@ -85,6 +85,38 @@ fn enqueue_respects_scope_and_visited() {
 }
 
 #[test]
+fn enqueue_checks_and_queues_the_canonical_url() {
+    let scope = Scope::new(vec!["ex.com".into()], vec![]);
+    let mut frontier = scheduler::Frontier::new(webrev_core::CrawlerStrategy::Bfs);
+    let mut seq = 0u64;
+    let hrefs = vec![
+        // Canonicalization resolves dot segments before the gate.
+        "/a/../b".to_owned(),
+        // The raw string looks like ex.com after the last '@', but the
+        // WHATWG parser reads the backslash as a path separator, so the
+        // request would go to evil.test.
+        "https://evil.test\\@ex.com/x".to_owned(),
+        // A legitimate URL is still accepted, canonicalized (host case).
+        "https://EX.com/About".to_owned(),
+    ];
+    enqueue(
+        &mut frontier,
+        &mut seq,
+        &BTreeSet::new(),
+        &scope,
+        "https://ex.com/",
+        &hrefs,
+        1,
+        scheduler::ResourceHint::Link,
+    );
+    let mut urls = Vec::new();
+    while let Some(c) = frontier.pop() {
+        urls.push(c.url);
+    }
+    assert_eq!(urls, ["https://ex.com/b", "https://ex.com/About"]);
+}
+
+#[test]
 fn kind_detection() {
     assert_eq!(detect_kind("x.js", ""), ContentKind::JavaScript);
     assert_eq!(

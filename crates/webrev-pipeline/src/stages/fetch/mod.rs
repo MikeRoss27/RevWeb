@@ -20,7 +20,7 @@ use crate::{
     stages::sleep_with_jitter,
 };
 use async_trait::async_trait;
-use discovery::{capture_group1, detect_kind, enqueue, strip_fragment};
+use discovery::{canonical_url, capture_group1, detect_kind, enqueue, strip_fragment};
 use futures::future::join_all;
 use regex::Regex;
 use request::{build_client, fetch_with_retry};
@@ -136,13 +136,23 @@ impl Stage for FetchStage {
                     break;
                 };
                 let (url, depth) = (candidate.url, candidate.depth);
+                // Canonicalize with the HTTP stack's own parser before the
+                // scope gate: the checked URL is then the requested URL, and
+                // ambiguous spellings cannot resolve to a different host.
+                let Some(url) = canonical_url(&url) else {
+                    let _ = events.send(PipelineEvent::Error {
+                        stage: self.name().to_owned(),
+                        message: format!("invalid url: {}", webrev_core::redact_url(&url)),
+                    });
+                    continue;
+                };
                 if !visited.insert(url.clone()) {
                     continue;
                 }
                 if !ctx.mission.scope.allows(&url) {
                     let _ = events.send(PipelineEvent::Error {
                         stage: self.name().to_owned(),
-                        message: format!("out of scope: {url}"),
+                        message: format!("out of scope: {}", webrev_core::redact_url(&url)),
                     });
                     continue;
                 }

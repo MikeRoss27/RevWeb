@@ -1,6 +1,6 @@
 //! Recover bounded original sources from inline or same-scope source maps.
 use super::{
-    discovery::{resolve_url, strip_fragment},
+    discovery::{canonical_url, resolve_url, strip_fragment},
     request::fetch_with_retry,
 };
 use crate::{PipelineEvent, PipelineItem};
@@ -49,6 +49,7 @@ pub(super) async fn fetch_sourcemap_json(
         };
     }
     let abs = strip_fragment(&resolve_url(base, map_ref)?);
+    let abs = canonical_url(&abs)?;
     if !scope.allows(&abs) {
         return None;
     }

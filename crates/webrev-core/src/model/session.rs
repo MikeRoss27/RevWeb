@@ -67,6 +67,11 @@ impl Scope {
     /// Extract the host portion of a URL without pulling in a URL-parsing
     /// dependency: everything between the scheme and the first `/`, `?` or `#`,
     /// with any `user:pass@` and `:port` stripped.
+    ///
+    /// This is a lenient display/derivation helper (scope seeding, graph
+    /// labels). Authorization must not use it: it disagrees with the WHATWG
+    /// parser the HTTP stack uses for ambiguous authorities (see
+    /// [`Scope::parsed_host`]).
     #[must_use]
     pub fn host_of(url: &str) -> Option<&str> {
         let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
@@ -81,6 +86,29 @@ impl Scope {
             host_port.split(':').next().filter(|s| !s.is_empty())?
         };
         if host.is_empty() {
+            return None;
+        }
+        Some(host)
+    }
+
+    /// The host a request will really go to, using the same WHATWG parsing as
+    /// `reqwest`/Chromium. `None` means "do not authorize": unparseable URL,
+    /// missing host, embedded userinfo, or a host that still carries an
+    /// escaped separator after canonicalization. Judging this parsed host
+    /// (instead of the raw string) is what closes the
+    /// `https://evil.test\@example.com/` bypass, where the raw string looks
+    /// like `example.com` but the request goes to `evil.test`.
+    fn parsed_host(url: &str) -> Option<String> {
+        let parsed = url::Url::parse(url).ok()?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return None;
+        }
+        let host = match parsed.host()? {
+            url::Host::Domain(domain) => domain.to_owned(),
+            url::Host::Ipv4(address) => address.to_string(),
+            url::Host::Ipv6(address) => address.to_string(),
+        };
+        if host.contains(['\\', '%', '@']) {
             return None;
         }
         Some(host)
@@ -121,10 +149,7 @@ impl Scope {
             .any(|rule| Self::is_network_rule(rule) || rule.parse::<IpAddr>().is_ok())
     }
 
-    fn allows_without_resolution(&self, url: &str) -> bool {
-        let Some(host) = Self::host_of(url) else {
-            return false;
-        };
+    fn host_allows_without_resolution(&self, host: &str) -> bool {
         let is_ip = host.parse::<IpAddr>().is_ok();
         let matches = |rule: &str| {
             if is_ip {
@@ -137,21 +162,25 @@ impl Scope {
             && self.include.iter().any(|rule| matches(rule))
     }
 
+    fn allows_without_resolution(&self, url: &str) -> bool {
+        Self::parsed_host(url).is_some_and(|host| self.host_allows_without_resolution(&host))
+    }
+
     /// URL-level gate. A CIDR entry permits literal IP URLs and allows a
     /// hostname to proceed to DNS validation; the resolver must still filter
     /// every resulting address through [`allows_resolved_ip`](Self::allows_resolved_ip).
     #[must_use]
     pub fn allows(&self, url: &str) -> bool {
-        let Some(host) = Self::host_of(url) else {
+        let Some(host) = Self::parsed_host(url) else {
             return false;
         };
-        self.allows_without_resolution(url)
+        self.host_allows_without_resolution(&host)
             || (host.parse::<IpAddr>().is_err()
                 && self.has_network_include()
                 && !self
                     .exclude
                     .iter()
-                    .any(|rule| Self::host_rule_matches(host, rule)))
+                    .any(|rule| Self::host_rule_matches(&host, rule)))
     }
 
     /// Whether a DNS result is authorized by this scope. A listed hostname
@@ -186,13 +215,13 @@ impl Scope {
     /// CIDR-only rule to a hostname before Chromium performs DNS resolution.
     #[must_use]
     pub fn allows_browser_url(&self, url: &str) -> bool {
-        let Some(host) = Self::host_of(url) else {
+        let Some(host) = Self::parsed_host(url) else {
             return false;
         };
         if host.parse::<IpAddr>().is_ok() {
             return self.allows(url);
         }
-        self.allows_without_resolution(url) && !self.has_address_exclude()
+        self.host_allows_without_resolution(&host) && !self.has_address_exclude()
     }
 
     /// Classify an endpoint URL as internal (in-scope) or external.
@@ -306,6 +335,40 @@ mod tests {
         assert!(scope.allows("https://api.example.test/"));
         assert!(!scope.allows("http://192.0.2.3/"));
         assert!(!scope.allows_browser_url("http://192.0.2.3/"));
+    }
+
+    /// The gate must judge the URL the HTTP stack will actually request.
+    /// `https://evil.test\@example.com/` is fetched from `evil.test` (a
+    /// backslash ends the authority for http(s) in WHATWG parsing), so it
+    /// must never be allowed by a scope for `example.com`.
+    #[test]
+    fn scope_gate_uses_the_parsed_url_not_the_raw_string() {
+        let scope = Scope::new(vec!["example.com".into()], vec![]);
+        for url in [
+            "https://evil.test\\@example.com/",
+            "https://evil.test\\.example.com/",
+            "https:evil.com\\@example.com",
+            "https://evil.test%5C@example.com/",
+            "https://example.com%2f@evil.test/",
+            "https://user:pass@example.com/",
+            "https://EXAMPLE.com.evil.test/",
+        ] {
+            assert!(
+                !scope.allows(url),
+                "ambiguous or out-of-scope authority must fail closed: {url}"
+            );
+        }
+        // The WHATWG parser really does read the first form as evil.test.
+        assert_eq!(
+            url::Url::parse("https://evil.test\\@example.com/")
+                .unwrap()
+                .host_str(),
+            Some("evil.test")
+        );
+        // A legitimate URL still passes.
+        assert!(scope.allows("https://example.com/about"));
+        assert!(scope.allows("https://api.example.com/v1?x=1"));
+        assert!(scope.allows("HTTPS://API.EXAMPLE.COM/v1"));
     }
 
     #[test]
