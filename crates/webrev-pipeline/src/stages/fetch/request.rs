@@ -28,12 +28,21 @@ pub(super) fn build_client(opsec: &OpsecConfig, scope: &Scope) -> Result<reqwest
         ))
         .redirect(Policy::custom(move |attempt| {
             let destination = attempt.url();
+            let destructive = crate::active::destructive_keyword(destination.as_str());
             if attempt.previous().len() >= 5
                 || !matches!(destination.scheme(), "http" | "https")
                 || !destination.username().is_empty()
                 || destination.password().is_some()
                 || !redirect_scope.allows(destination.as_str())
+                || destructive.is_some()
             {
+                if let Some(keyword) = destructive {
+                    tracing::info!(
+                        url = %webrev_core::redact_url(destination.as_str()),
+                        keyword,
+                        "redirect refused: looks state-changing"
+                    );
+                }
                 attempt.stop()
             } else {
                 attempt.follow()

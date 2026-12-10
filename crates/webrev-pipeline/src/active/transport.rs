@@ -343,10 +343,14 @@ impl<'a> ProbeClient<'a> {
         accept: Option<&'static str>,
     ) -> Option<ProbeResponse> {
         let parsed = reqwest::Url::parse(url).ok()?;
+        // Check and send the same canonical URL: the WHATWG parser has
+        // already resolved any ambiguous authority (backslashes, escapes)
+        // into the host that will really be contacted.
+        let canonical = parsed.as_str();
         if !matches!(parsed.scheme(), "http" | "https")
             || !parsed.username().is_empty()
             || parsed.password().is_some()
-            || !self.scope.allows(url)
+            || !self.scope.allows(canonical)
         {
             self.update(|c| c.out_of_scope += 1);
             return None;
@@ -370,7 +374,8 @@ impl<'a> ProbeClient<'a> {
             () = sleep_with_jitter(self.opsec, 0) => {},
         }
         let method: &'static str = if post_body.is_some() { "POST" } else { "GET" };
-        let request = self.build_request(url, reservation, headers, origin, post_body, accept)?;
+        let request =
+            self.build_request(canonical, reservation, headers, origin, post_body, accept)?;
         self.update(|c| c.requests += 1);
         let response = tokio::select! {
             () = self.cancel.cancelled() => return None,

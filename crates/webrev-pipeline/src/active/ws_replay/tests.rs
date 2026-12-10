@@ -285,6 +285,88 @@ async fn frame_budget_stops_after_the_limit_and_flags_it() {
 }
 
 #[tokio::test]
+async fn b_auth_leg_is_charged_to_the_same_connection_budget() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use webrev_core::ActiveLimits;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&connections);
+    let server = tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                if let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await {
+                    while let Some(Ok(message)) = ws.next().await {
+                        if let Message::Text(text) = message {
+                            let _ = ws.send(Message::Text(format!("echo:{text}").into())).await;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let url = format!("ws://127.0.0.1:{port}/ws");
+    let scope = Scope::new(vec!["127.0.0.1".into()], vec![]);
+    let candidates = vec![WsFrameCandidate {
+        socket_url: url,
+        direction: WsDirection::Sent,
+        payload: r#"{"op":"ping"}"#.into(),
+        truncated: false,
+    }];
+    let opsec = OpsecConfig {
+        active: ActiveLimits {
+            max_requests: 1,
+            ..OpsecConfig::default().active
+        },
+        ..local_opsec()
+    };
+    let account_a = AuthConfig {
+        bearer: Some("token-a".into()),
+        ..AuthConfig::default()
+    };
+    let account_b = AuthConfig {
+        bearer: Some("token-b".into()),
+        ..AuthConfig::default()
+    };
+    let findings = run_ws_replay_scan(
+        &opsec,
+        &scope,
+        SessionId::new(),
+        &account_a,
+        Some(&account_b),
+        &candidates,
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        1,
+        "max_requests 1 must allow exactly one live connection, even with --b-auth"
+    );
+    let coverage = findings
+        .iter()
+        .find(|f| f.kind == FindingKind::ScanCoverage)
+        .unwrap()
+        .coverage
+        .as_ref()
+        .unwrap();
+    assert_eq!((coverage.requests, coverage.request_limit), (1, 1));
+    assert!(
+        !coverage.complete(),
+        "a skipped B leg is an incomplete cross-account check, not a clean run"
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn cross_account_identical_response_is_reported_as_idor_signal() {
     let (url, _server) = echo_server().await;
     let scope = Scope::new(vec!["127.0.0.1".into()], vec![]);

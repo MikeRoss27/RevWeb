@@ -162,6 +162,7 @@ impl ActiveCoverage {
     #[must_use]
     pub fn complete(&self) -> bool {
         self.requests > 0
+            && self.requests <= self.request_limit
             && !self.cancelled
             && !self.budget_exhausted
             && !self.target_limit_reached
@@ -176,5 +177,41 @@ impl ActiveCoverage {
                 .checks
                 .values()
                 .all(|check| check.not_executed == 0 && check.errors == 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finished_check() -> BTreeMap<String, CheckCoverage> {
+        let mut checks = BTreeMap::new();
+        checks.insert(
+            "probe".into(),
+            CheckCoverage {
+                attempted: 1,
+                executed: 1,
+                negative: 1,
+                ..CheckCoverage::default()
+            },
+        );
+        checks
+    }
+
+    #[test]
+    fn complete_refuses_more_requests_than_the_limit() {
+        let mut coverage = ActiveCoverage {
+            request_limit: 1,
+            requests: 2,
+            responses: 2,
+            checks: finished_check(),
+            ..ActiveCoverage::default()
+        };
+        assert!(
+            !coverage.complete(),
+            "a request count above the limit must never read as complete"
+        );
+        coverage.requests = 1;
+        assert!(coverage.complete());
     }
 }

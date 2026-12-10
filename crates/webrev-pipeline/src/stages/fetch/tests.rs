@@ -55,6 +55,32 @@ fn resolves_and_discovers() {
 }
 
 #[test]
+fn resolves_document_relative_hrefs_against_a_path_less_base() {
+    // A seed given as https://example.com (no trailing slash) must not turn
+    // "about" into https://about.
+    assert_eq!(
+        resolve_url("https://example.com", "about").as_deref(),
+        Some("https://example.com/about")
+    );
+    assert_eq!(
+        resolve_url("https://example.com?q=1", "about").as_deref(),
+        Some("https://example.com/about")
+    );
+    assert_eq!(
+        resolve_url("http://127.0.0.1:8080", "about").as_deref(),
+        Some("http://127.0.0.1:8080/about")
+    );
+    assert_eq!(
+        resolve_url("https://example.com/", "about").as_deref(),
+        Some("https://example.com/about")
+    );
+    assert_eq!(
+        resolve_url("https://example.com/app/index.html", "about").as_deref(),
+        Some("https://example.com/app/about")
+    );
+}
+
+#[test]
 fn enqueue_respects_scope_and_visited() {
     let scope = Scope::new(vec!["ex.com".into()], vec![]);
     let mut frontier = scheduler::Frontier::new(webrev_core::CrawlerStrategy::Bfs);
@@ -82,6 +108,38 @@ fn enqueue_respects_scope_and_visited() {
         urls.push(c.url);
     }
     assert_eq!(urls, vec!["https://ex.com/new"]);
+}
+
+#[test]
+fn enqueue_checks_and_queues_the_canonical_url() {
+    let scope = Scope::new(vec!["ex.com".into()], vec![]);
+    let mut frontier = scheduler::Frontier::new(webrev_core::CrawlerStrategy::Bfs);
+    let mut seq = 0u64;
+    let hrefs = vec![
+        // Canonicalization resolves dot segments before the gate.
+        "/a/../b".to_owned(),
+        // The raw string looks like ex.com after the last '@', but the
+        // WHATWG parser reads the backslash as a path separator, so the
+        // request would go to evil.test.
+        "https://evil.test\\@ex.com/x".to_owned(),
+        // A legitimate URL is still accepted, canonicalized (host case).
+        "https://EX.com/About".to_owned(),
+    ];
+    enqueue(
+        &mut frontier,
+        &mut seq,
+        &BTreeSet::new(),
+        &scope,
+        "https://ex.com/",
+        &hrefs,
+        1,
+        scheduler::ResourceHint::Link,
+    );
+    let mut urls = Vec::new();
+    while let Some(c) = frontier.pop() {
+        urls.push(c.url);
+    }
+    assert_eq!(urls, ["https://ex.com/b", "https://ex.com/About"]);
 }
 
 #[test]
@@ -234,4 +292,158 @@ fn discovers_manifest_link_and_sw_registration() {
         <script>navigator.serviceWorker.register('/sw.js');</script>"#;
     assert_eq!(capture_group1(&manifest_re, html), vec!["/manifest.json"]);
     assert_eq!(capture_group1(&sw_re, html), vec!["/sw.js"]);
+}
+
+/// Loopback fixture for findings F2/F4: `/` advertises a redirecting link, a
+/// destructive link and a script whose `sourceMappingURL` is `map_url`.
+/// Returns every path the server actually received.
+mod guard_and_budget_fixture {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::{broadcast, mpsc};
+    use tokio::task::JoinSet;
+    use tokio_util::sync::CancellationToken;
+    use webrev_core::{CrawlerStrategy, Mission, OpsecConfig};
+    use webrev_extract::ExtractorRegistry;
+    use webrev_storage::InMemoryStorage;
+
+    async fn respond(
+        mut socket: TcpStream,
+        map_url: String,
+        observed: mpsc::UnboundedSender<String>,
+    ) {
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+            request.push(socket.read_u8().await.unwrap());
+        }
+        let request = std::str::from_utf8(&request).unwrap();
+        let path = request.split_whitespace().nth(1).unwrap().to_owned();
+        observed.send(path.clone()).unwrap();
+        let (status, extra, body) = match path.as_str() {
+            "/" => (
+                "200 OK",
+                String::new(),
+                "<a href='/redir'>r</a><a href='/admin/purge'>p</a>\
+                 <script src='/app.js'></script>"
+                    .to_owned(),
+            ),
+            "/redir" => (
+                "302 Found",
+                "Location: /admin/purge\r\n".to_owned(),
+                String::new(),
+            ),
+            "/app.js" => (
+                "200 OK",
+                String::new(),
+                format!("//# sourceMappingURL={map_url}"),
+            ),
+            "/static/app.map" => ("200 OK", String::new(), "{}".to_owned()),
+            _ => ("200 OK", String::new(), String::new()),
+        };
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/html\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    async fn run(map_url: &str, max_pages: usize) -> Vec<String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let origin = format!("http://127.0.0.1:{port}");
+        let stop = CancellationToken::new();
+        let (observed, mut requests) = mpsc::unbounded_channel();
+        let server = {
+            let stop = stop.clone();
+            let map_url = map_url.to_owned();
+            tokio::spawn(async move {
+                let mut workers = JoinSet::new();
+                loop {
+                    tokio::select! {
+                        biased;
+                        result = workers.join_next(), if !workers.is_empty() => {
+                            result.unwrap().unwrap();
+                        }
+                        () = stop.cancelled() => break,
+                        connection = listener.accept() => {
+                            let (socket, _) = connection.unwrap();
+                            workers.spawn(respond(socket, map_url.clone(), observed.clone()));
+                        }
+                    }
+                }
+                while let Some(joined) = workers.join_next().await {
+                    joined.unwrap();
+                }
+            })
+        };
+
+        let ctx = StageContext::new(
+            Arc::new(Mission::new(
+                "guard fixture",
+                Scope::new(vec!["127.0.0.1".into()], vec![]),
+                vec![format!("{origin}/")],
+            )),
+            Arc::new(OpsecConfig {
+                crawler_strategy: CrawlerStrategy::Bfs,
+                max_pages,
+                max_depth: 1,
+                max_concurrency: 1,
+                delay_min_ms: 0,
+                delay_max_ms: 0,
+                ..OpsecConfig::default()
+            }),
+            Arc::new(ExtractorRegistry::with_defaults()),
+            Arc::new(InMemoryStorage::new()),
+            CancellationToken::new(),
+        );
+        let (_, input) = mpsc::channel(1);
+        let (out, mut pipeline) = mpsc::channel(16);
+        let (events, _) = broadcast::channel(16);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            FetchStage::new().run(ctx, input, out, events),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        stop.cancel();
+        server.await.unwrap();
+        while pipeline.try_recv().is_ok() {}
+        let mut paths = Vec::new();
+        while let Ok(path) = requests.try_recv() {
+            paths.push(path);
+        }
+        paths
+    }
+
+    /// F2: a redirect destination and a `sourceMappingURL` must pass the same
+    /// destructive-URL guard as an enqueued link.
+    #[tokio::test]
+    async fn redirect_and_sourcemap_destinations_pass_the_destructive_guard() {
+        let requests = run("/account/logout", 10).await;
+        assert!(requests.contains(&"/redir".to_owned()), "{requests:?}");
+        assert!(requests.contains(&"/app.js".to_owned()), "{requests:?}");
+        assert!(
+            !requests.contains(&"/admin/purge".to_owned()),
+            "redirect destination was requested: {requests:?}"
+        );
+        assert!(
+            !requests.contains(&"/account/logout".to_owned()),
+            "source map URL was requested: {requests:?}"
+        );
+    }
+
+    /// F4: the source-map GET itself is a fetched resource and must be charged
+    /// against `max_pages`.
+    #[tokio::test]
+    async fn source_map_fetch_is_charged_to_max_pages() {
+        let requests = run("/static/app.map", 3).await;
+        assert!(
+            requests.len() <= 3,
+            "fetch exceeded the max_pages budget: {requests:?}"
+        );
+    }
 }
