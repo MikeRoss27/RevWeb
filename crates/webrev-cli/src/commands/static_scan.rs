@@ -1,12 +1,11 @@
 // crates/webrev-cli/src/commands/static_scan.rs
 //! `webrev static`: fetch + extract over the mission seeds.
 
-use super::{build_mission, write_session_report};
+use super::{build_mission, extractor_registry, note_extractor_timings, write_session_report};
 use crate::cli::ScanArgs;
 use crate::progress::{note, Progress};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
-use webrev_extract::ExtractorRegistry;
 use webrev_pipeline::stages::{FetchStage, StaticExtractStage, StoreStage};
 use webrev_pipeline::{PipelineBuilder, StageContext};
 use webrev_storage::{InMemoryStorage, Storage};
@@ -17,10 +16,11 @@ pub async fn run(args: ScanArgs) -> anyhow::Result<()> {
     storage.create_session(&mission).await?;
     note!("mission '{}' — static scan", mission.name);
 
+    let registry = extractor_registry();
     let ctx = StageContext::new(
         Arc::new(mission.clone()),
         Arc::new(opsec),
-        Arc::new(ExtractorRegistry::with_defaults()),
+        Arc::clone(&registry),
         Arc::clone(&storage),
         CancellationToken::new(),
     );
@@ -38,6 +38,7 @@ pub async fn run(args: ScanArgs) -> anyhow::Result<()> {
     note!("stages: {}", summary.stages.join(" -> "));
     note!("findings stored: {}", summary.findings_emitted);
     note!("stage errors:    {}", summary.errors);
+    note_extractor_timings(&registry);
     write_session_report(&mission, storage.as_ref(), &args, false).await?;
     Ok(())
 }

@@ -3,13 +3,12 @@
 //! optionally a dynamic pass, then writes a report — all against a single
 //! session — so a newcomer gets findings from one command.
 
-use super::build_mission;
+use super::{build_mission, extractor_registry, note_extractor_timings};
 use crate::cli::{Format, ScanAllArgs};
 use crate::progress::{note, Progress};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use webrev_core::{Confidence, Severity};
-use webrev_extract::ExtractorRegistry;
 use webrev_pipeline::stages::{FetchStage, StaticExtractStage, StoreStage};
 use webrev_pipeline::{PipelineBuilder, StageContext};
 use webrev_report::{RenderOptions, ScopeFilter, SessionReport};
@@ -46,10 +45,11 @@ async fn run_scan(args: ScanAllArgs) -> anyhow::Result<SessionReport> {
     );
 
     // --- static pipeline (fetch → extract → store) ------------------------
+    let registry = extractor_registry();
     let ctx = StageContext::new(
         Arc::clone(&mission),
         Arc::clone(&opsec),
-        Arc::new(ExtractorRegistry::with_defaults()),
+        Arc::clone(&registry),
         Arc::clone(&storage),
         cancel.clone(),
     );
@@ -67,6 +67,7 @@ async fn run_scan(args: ScanAllArgs) -> anyhow::Result<SessionReport> {
         summary.findings_emitted,
         summary.errors
     );
+    note_extractor_timings(&registry);
 
     // --- optional dynamic pass (same session) -----------------------------
     if dynamic {

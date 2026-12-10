@@ -17,7 +17,9 @@
 pub mod extractors;
 mod js_parse;
 pub mod registry;
+pub mod timing;
 pub mod traits;
 
 pub use registry::ExtractorRegistry;
+pub use timing::{ExtractorTiming, ExtractorTimings};
 pub use traits::{ContentKind, ExtractInput, Extractor};

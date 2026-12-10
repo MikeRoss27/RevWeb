@@ -121,6 +121,60 @@ async fn pipeline_extracts_and_stores_fixture_findings() {
 }
 
 #[tokio::test]
+async fn static_stage_accumulates_extractor_timings_when_enabled() {
+    let html = include_str!("fixtures/sample.html");
+    let mission = Mission::new(
+        "timing",
+        Scope::new(vec!["fixture.test".into()], vec![]),
+        vec![],
+    );
+    let storage: Arc<dyn Storage> = Arc::new(InMemoryStorage::new());
+    storage.create_session(&mission).await.expect("session");
+
+    let mut registry = ExtractorRegistry::with_defaults();
+    registry.enable_timing();
+    let registry = Arc::new(registry);
+
+    let ctx = StageContext::new(
+        Arc::new(mission),
+        Arc::new(OpsecConfig::default()),
+        Arc::clone(&registry),
+        Arc::clone(&storage),
+        CancellationToken::new(),
+    );
+    PipelineBuilder::new()
+        .add_stage(Arc::new(StaticExtractStage::new()))
+        .add_stage(Arc::new(StoreStage::new()))
+        .run(
+            ctx,
+            vec![PipelineItem::Content {
+                url: Some("https://fixture.test/index.html".into()),
+                kind: ContentKind::Html,
+                body: html.to_owned(),
+                headers: Vec::new(),
+                bytes: None,
+            }],
+        )
+        .await
+        .expect("pipeline run");
+
+    let timings = registry.timings().expect("timing enabled");
+    let entries = timings.entries();
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.extractor == "html" && e.kind == ContentKind::Html),
+        "html extractor on html content: {entries:?}"
+    );
+    // The registry cascades into inline scripts, recording them as JavaScript.
+    assert!(
+        entries.iter().any(|e| e.kind == ContentKind::JavaScript),
+        "inline script timings: {entries:?}"
+    );
+    assert!(entries.iter().all(|e| e.calls > 0));
+}
+
+#[tokio::test]
 async fn endpoint_confidence_tracks_observation_and_pattern_inference() {
     let mission = Mission::new(
         "confidence",
