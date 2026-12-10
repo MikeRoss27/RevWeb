@@ -144,6 +144,16 @@ impl WsTracker {
     }
 }
 
+/// Charge one live connection against the shared budget. Returns false (and
+/// marks the run as capped) when no connection is left.
+fn reserve_connection(tracker: &mut WsTracker) -> bool {
+    if tracker.coverage.requests >= tracker.coverage.request_limit {
+        tracker.coverage.target_limit_reached = true;
+        return false;
+    }
+    true
+}
+
 /// Replay (optionally mutated) up to [`MAX_WS_REPLAY_FRAMES`] captured `Sent`
 /// frames under `account_a`. When `account_b` is supplied, the *same*
 /// (possibly mutated) payload is also sent under `account_b`; an
@@ -186,15 +196,21 @@ pub async fn run_ws_replay_scan(
             "egress policy forbids direct connections and ws_replay cannot use a proxy".into(),
         ));
     }
-    let max_frames = MAX_WS_REPLAY_FRAMES.min(opsec.active.max_requests);
-    let mut tracker = WsTracker::new(max_frames);
+    let connection_limit = MAX_WS_REPLAY_FRAMES.min(opsec.active.max_requests);
+    let mut tracker = WsTracker::new(connection_limit);
     let mut findings = Vec::new();
     let eligible = candidates
         .iter()
         .filter(|c| c.direction == WsDirection::Sent);
-    for candidate in eligible.take(max_frames) {
+    for candidate in eligible.take(connection_limit) {
         if cancel.is_cancelled() {
             tracker.coverage.cancelled = true;
+            break;
+        }
+        // Every live connection is charged to the same budget: the A leg and,
+        // with --b-auth, the B leg. `request_limit` is a connection limit, not
+        // a candidate limit.
+        if !reserve_connection(&mut tracker) {
             break;
         }
         let sent_payload = mutation.map_or_else(
@@ -212,6 +228,12 @@ pub async fn run_ws_replay_scan(
         };
         let own_a = response.join("\n");
         if let Some(account_b) = account_b {
+            if !reserve_connection(&mut tracker) {
+                // No budget left for the B leg: the cross-account comparison
+                // could not be completed, so the run is not clean.
+                tracker.mark_inconclusive();
+                continue;
+            }
             let cross = attempt_frame_as(
                 scope,
                 &candidate.socket_url,
@@ -257,7 +279,7 @@ pub async fn run_ws_replay_scan(
         .iter()
         .filter(|c| c.direction == WsDirection::Sent)
         .count()
-        > max_frames
+        > connection_limit
     {
         tracker.coverage.target_limit_reached = true;
     }
