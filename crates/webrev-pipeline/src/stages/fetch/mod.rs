@@ -112,14 +112,19 @@ impl Stage for FetchStage {
         // ignores it entirely.
         let mut discover_seq: u64 = ctx.mission.seeds.len() as u64;
         let max_concurrency = ctx.opsec.max_concurrency.max(1);
+        // Content items emitted (the historical `max_pages` unit).
         let mut processed = 0usize;
+        // Every HTTP GET actually issued during the crawl, including
+        // source-map fetches: the hard budget applies to this counter, so a
+        // sub-fetch can never spend a request the budget did not account for.
+        let mut requests = 0usize;
         // Consecutive waves that drew a 429/503. Halves the next wave's
         // concurrency per strike (up to 3x) and stretches the inter-wave
         // delay (see `sleep_with_jitter`), so a WAF/rate limiter slows the
         // crawl down instead of getting hammered at a fixed cadence.
         let mut backoff_strikes: u32 = 0;
 
-        'crawl: while processed < max_pages {
+        'crawl: while requests < max_pages {
             if ctx.cancel.is_cancelled() {
                 break;
             }
@@ -129,7 +134,7 @@ impl Stage for FetchStage {
             // time).
             let effective_concurrency = (max_concurrency >> backoff_strikes.min(3))
                 .max(1)
-                .min(max_pages - processed);
+                .min(max_pages - requests);
             let mut wave: Vec<(String, usize)> = Vec::new();
             while wave.len() < effective_concurrency {
                 let Some(candidate) = frontier.pop() else {
@@ -161,6 +166,8 @@ impl Stage for FetchStage {
             if wave.is_empty() {
                 break;
             }
+            // Every URL in this wave is about to be requested.
+            requests += wave.len();
 
             // Fetch the whole wave concurrently.
             let client_ref = &client;
@@ -237,6 +244,16 @@ impl Stage for FetchStage {
                         );
 
                         if let Some(map_ref) = smap {
+                            // A remote source map is itself a fetched
+                            // resource: reserve it against the same hard
+                            // budget before issuing the GET.
+                            let remote = !map_ref.starts_with("data:");
+                            if remote {
+                                if requests >= max_pages || processed >= max_pages {
+                                    continue;
+                                }
+                                requests += 1;
+                            }
                             processed += process_sourcemap(
                                 &client,
                                 &out,

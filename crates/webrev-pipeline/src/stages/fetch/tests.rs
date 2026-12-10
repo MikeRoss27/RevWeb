@@ -409,4 +409,15 @@ mod guard_and_budget_fixture {
             "source map URL was requested: {requests:?}"
         );
     }
+
+    /// F4: the source-map GET itself is a fetched resource and must be charged
+    /// against `max_pages`.
+    #[tokio::test]
+    async fn source_map_fetch_is_charged_to_max_pages() {
+        let requests = run("/static/app.map", 3).await;
+        assert!(
+            requests.len() <= 3,
+            "fetch exceeded the max_pages budget: {requests:?}"
+        );
+    }
 }
