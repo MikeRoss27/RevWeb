@@ -123,7 +123,7 @@ pub(super) fn enqueue(
             // A GET to /logout, /delete?id=.. or ?action=unsubscribe can change
             // state. Never crawl such links; they are logged, not fetched.
             if let Some(word) = crate::active::destructive_keyword(&abs) {
-                tracing::info!(url = %abs, keyword = word, "crawl link refused: looks state-changing");
+                tracing::info!(url = %webrev_core::redact_url(&abs), keyword = word, "crawl link refused: looks state-changing");
                 continue;
             }
             frontier.push(Candidate { url: abs, depth }, hint, *seq);
