@@ -600,3 +600,35 @@ campaign above follows that change; background activity on this shared machine
 prevents attributing the entire between-campaign delta to the regex change.
 The biased Python-launcher run is separately marked diagnostic. No passing run
 was obtained by repeating an unchanged candidate until it met the threshold.
+
+### Pooled interval options: `--paired` and `--confidence` (2026-12-10)
+
+`scripts/benchmark_pool.py` keeps its archived default estimator: invocations
+are resampled first, then baseline and current runs are resampled independently
+inside each drawn invocation (2 000 draws, seed 20261019, 95% percentile
+interval). The default stays **unpaired** on purpose: the intervals published
+for the 2026-10-19 and 2026-12-09 batches were computed that way, and changing
+the default would silently move every archived number.
+
+Two opt-in flags refine the judgement:
+
+- `--paired` resamples pairs inside each drawn invocation, contributing a
+  baseline run and its matching current run together, while keeping the
+  two-level structure. The archive records no explicit pair id, so the i-th run
+  of each revision is treated as the i-th pair. Use it when the pairing is real
+  (shared seed, fixture state or back-to-back execution). It is much tighter
+  when baseline and current are correlated; on the archived batches the index
+  pairing shows almost no correlation (median r = +0.08 over the 12
+  invocations of 2026-10-19, -0.02 over the six of 2026-12-09), so the interval
+  is about as wide as the default, not systematically tighter. That is an
+  honest limit of the archive, not evidence that pairing never helps.
+- `--confidence LEVEL` (default 0.95) changes the interval level. `0.975` is
+  the Bonferroni-corrected level for two looks at the same data, for example a
+  confirmatory batch after an earlier batch; use a corrected level for any
+  decision that allows repeated looks, and declare it before measuring. The
+  text output prints the chosen level, and a non-default level stores the
+  intervals under a neutral `ci` key instead of the historical `ci95`.
+
+Neither flag changes the point estimate: it is computed from the full pool,
+not from the resampling.
+
