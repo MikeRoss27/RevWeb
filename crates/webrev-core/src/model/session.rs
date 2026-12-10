@@ -162,10 +162,6 @@ impl Scope {
             && self.include.iter().any(|rule| matches(rule))
     }
 
-    fn allows_without_resolution(&self, url: &str) -> bool {
-        Self::parsed_host(url).is_some_and(|host| self.host_allows_without_resolution(&host))
-    }
-
     /// URL-level gate. A CIDR entry permits literal IP URLs and allows a
     /// hostname to proceed to DNS validation; the resolver must still filter
     /// every resulting address through [`allows_resolved_ip`](Self::allows_resolved_ip).
@@ -228,10 +224,12 @@ impl Scope {
     ///
     /// Relative URLs (no `scheme://host`) are same-origin by definition and are
     /// always [`EndpointScope::Internal`]; absolute URLs are internal iff the
-    /// scope [`allows`](Self::allows) them.
+    /// scope [`allows`](Self::allows) them. This deliberately uses the same
+    /// predicate as the network gate, so a CIDR-only scope labels a hostname
+    /// URL internal (it may proceed to DNS validation) instead of hiding it.
     #[must_use]
     pub fn classify(&self, url: &str) -> EndpointScope {
-        if url.contains("://") && !self.allows_without_resolution(url) {
+        if url.contains("://") && !self.allows(url) {
             EndpointScope::External
         } else {
             EndpointScope::Internal
@@ -384,6 +382,23 @@ mod tests {
         // Out-of-scope absolute host => external.
         assert_eq!(
             scope.classify("https://cdn.jsdelivr.net/x.js"),
+            EndpointScope::External
+        );
+    }
+
+    #[test]
+    fn classify_uses_the_same_gate_as_allows_for_cidr_scopes() {
+        let scope = Scope::new(vec!["192.0.2.0/24".into()], vec![]);
+        assert!(scope.allows("https://api.outside.test/x"));
+        assert_eq!(
+            scope.classify("https://api.outside.test/x"),
+            EndpointScope::Internal,
+            "a hostname the network gate lets proceed to DNS must not be labelled external"
+        );
+        let excluded = Scope::new(vec!["192.0.2.0/24".into()], vec!["api.outside.test".into()]);
+        assert!(!excluded.allows("https://api.outside.test/x"));
+        assert_eq!(
+            excluded.classify("https://api.outside.test/x"),
             EndpointScope::External
         );
     }
