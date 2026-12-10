@@ -51,8 +51,25 @@ pub(super) fn resolve_url(base: &str, href: &str) -> Option<String> {
     if let Some(path) = href.strip_prefix('/') {
         return Some(format!("{scheme}://{host}/{path}"));
     }
-    // Document-relative: replace everything after the base's last '/'.
-    let dir = base.rsplit_once('/').map_or(base, |(dir, _)| dir);
+    // Document-relative: replace everything after the base's last '/', never
+    // splitting inside the scheme/authority (a path-less base like
+    // "https://example.com" must resolve to "https://example.com/about", not
+    // "https://about").
+    let dir = match base.split_once("://") {
+        Some((scheme, rest)) => {
+            let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let (authority, tail) = rest.split_at(authority_end);
+            let path = tail.split(['?', '#']).next().unwrap_or(tail);
+            match path.rsplit_once('/') {
+                Some((dir, _)) => format!("{scheme}://{authority}{dir}"),
+                None => format!("{scheme}://{authority}"),
+            }
+        }
+        None => base
+            .rsplit_once('/')
+            .map_or(base, |(dir, _)| dir)
+            .to_owned(),
+    };
     Some(format!("{dir}/{href}"))
 }
 

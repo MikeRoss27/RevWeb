@@ -55,6 +55,32 @@ fn resolves_and_discovers() {
 }
 
 #[test]
+fn resolves_document_relative_hrefs_against_a_path_less_base() {
+    // A seed given as https://example.com (no trailing slash) must not turn
+    // "about" into https://about.
+    assert_eq!(
+        resolve_url("https://example.com", "about").as_deref(),
+        Some("https://example.com/about")
+    );
+    assert_eq!(
+        resolve_url("https://example.com?q=1", "about").as_deref(),
+        Some("https://example.com/about")
+    );
+    assert_eq!(
+        resolve_url("http://127.0.0.1:8080", "about").as_deref(),
+        Some("http://127.0.0.1:8080/about")
+    );
+    assert_eq!(
+        resolve_url("https://example.com/", "about").as_deref(),
+        Some("https://example.com/about")
+    );
+    assert_eq!(
+        resolve_url("https://example.com/app/index.html", "about").as_deref(),
+        Some("https://example.com/app/about")
+    );
+}
+
+#[test]
 fn enqueue_respects_scope_and_visited() {
     let scope = Scope::new(vec!["ex.com".into()], vec![]);
     let mut frontier = scheduler::Frontier::new(webrev_core::CrawlerStrategy::Bfs);
