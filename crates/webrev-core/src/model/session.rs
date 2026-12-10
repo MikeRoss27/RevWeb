@@ -71,7 +71,7 @@ impl Scope {
     /// This is a lenient display/derivation helper (scope seeding, graph
     /// labels). Authorization must not use it: it disagrees with the WHATWG
     /// parser the HTTP stack uses for ambiguous authorities (see
-    /// [`Scope::parsed_host`]).
+    /// `Scope::parsed_host`).
     #[must_use]
     pub fn host_of(url: &str) -> Option<&str> {
         let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
