@@ -414,6 +414,7 @@ pub(super) fn analyze_standalone(module: &Module) -> super::TaintResult {
     let mut visitor = TaintVisitor::new();
     callable_registry(&parsed, &BTreeMap::new(), false).seed(&mut visitor);
     visitor.prescan_message_handlers(parsed.module);
+    visitor.prescan_components(parsed.module);
     parsed.module.visit_with(&mut visitor);
     let traces = visitor
         .traces

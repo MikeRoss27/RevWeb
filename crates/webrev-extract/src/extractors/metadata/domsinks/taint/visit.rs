@@ -360,7 +360,16 @@ impl Visit for TaintVisitor {
                 .then(|| form_event_param(f.params.first().map(|p| &p.pat)))
                 .flatten(),
             is_form_handler,
+            this_is_component: self
+                .component_class_method_spans
+                .contains(&span_tuple(f.span())),
         });
+        // Component props seed before IIFE/iteration seeds, so an
+        // actual tainted argument origin wins over the candidate
+        // label when both apply (PR3 #74).
+        if self.component_spans.contains(&span_tuple(f.span())) {
+            self.seed_component_param(f.params.first().map(|p| &p.pat));
+        }
         let first_param = f.params.first().and_then(|p| pat_ident_name(&p.pat));
         let guarded = is_handler
             && f.body
@@ -373,6 +382,47 @@ impl Visit for TaintVisitor {
             self.seed_handler_pattern(&first.pat, is_handler);
         }
         f.visit_children_with(self);
+        self.fn_frames.pop();
+        self.scopes.pop();
+    }
+
+    /// Component-class constructor (PR3 #74): `this.props.*` seeds
+    /// and a `props`/destructured first parameter carries the
+    /// candidate taint, like a component function's.
+    fn visit_constructor(&mut self, constructor: &swc_core::ecma::ast::Constructor) {
+        if self.module_calls_only {
+            return;
+        }
+        let is_component = self
+            .component_class_method_spans
+            .contains(&span_tuple(constructor.span()));
+        self.scopes.push(BTreeMap::new());
+        let mut bound = Vec::new();
+        for param in &constructor.params {
+            if let swc_core::ecma::ast::ParamOrTsParamProp::Param(param) = param {
+                for name in pat_bound_names(&param.pat) {
+                    bound.push(name.clone());
+                    self.scopes
+                        .last_mut()
+                        .expect("scope exists")
+                        .insert(name, None);
+                }
+            }
+        }
+        self.fn_frames.push(FnFrame {
+            bound,
+            event_param: None,
+            is_form_handler: false,
+            this_is_component: is_component,
+        });
+        if is_component {
+            let first = constructor.params.iter().find_map(|param| match param {
+                swc_core::ecma::ast::ParamOrTsParamProp::Param(param) => Some(&param.pat),
+                swc_core::ecma::ast::ParamOrTsParamProp::TsParamProp(_) => None,
+            });
+            self.seed_component_param(first);
+        }
+        constructor.visit_children_with(self);
         self.fn_frames.pop();
         self.scopes.pop();
     }
@@ -406,13 +456,26 @@ impl Visit for TaintVisitor {
             }
         }
         let is_form_handler = self.form_handler_spans.contains(&span_tuple(a.span()));
+        // An arrow captures the enclosing `this`: inside a component
+        // method it still sees the component instance (PR3 #74).
+        let captures_component_this = self
+            .fn_frames
+            .last()
+            .is_some_and(|frame| frame.this_is_component);
         self.fn_frames.push(FnFrame {
             bound: a.params.iter().flat_map(pat_bound_names).collect(),
             event_param: is_form_handler
                 .then(|| form_event_param(a.params.first()))
                 .flatten(),
             is_form_handler,
+            this_is_component: captures_component_this
+                || self
+                    .component_class_method_spans
+                    .contains(&span_tuple(a.span())),
         });
+        if self.component_spans.contains(&span_tuple(a.span())) {
+            self.seed_component_param(a.params.first());
+        }
         let first_param = a.params.first().and_then(pat_ident_name);
         let guarded = is_handler
             && match &*a.body {

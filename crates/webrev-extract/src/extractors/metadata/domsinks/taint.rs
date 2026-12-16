@@ -7,6 +7,7 @@
 
 mod call;
 mod classify;
+mod component;
 mod element;
 mod handlers;
 mod heap;
@@ -234,6 +235,12 @@ fn receiver_is_jquery(expr: &Expr) -> bool {
 /// `Medium` even when the sink argument is the source expression itself.
 const FORM_VALUE_ORIGIN: &str = "form.value";
 
+/// Origin label for JSX-gated component props (PR3 #74). The tier is
+/// `Conditional` (see `sources::tier_of_origin`): the caller may or
+/// may not feed the prop from a real source, so a traced flow is a
+/// `Medium` candidate, never a verified flow.
+const COMPONENT_PROP_ORIGIN: &str = "component.prop";
+
 /// Events whose handler parameter's `target` is the form/control the
 /// user just edited, so `event.target.value` is a form value.
 const FORM_EVENTS: &[&str] = &["submit", "input", "change"];
@@ -414,6 +421,10 @@ pub(super) struct FnFrame {
     pub(super) bound: Vec<String>,
     pub(super) event_param: Option<(String, bool)>,
     pub(super) is_form_handler: bool,
+    /// `this` is a component instance here (PR3 #74), so
+    /// `this.props.*` seeds. Arrows capture it from the enclosing
+    /// frame; a nested plain function resets it.
+    pub(super) this_is_component: bool,
 }
 
 pub(super) struct TaintVisitor {
@@ -441,6 +452,13 @@ pub(super) struct TaintVisitor {
     /// Byte-range spans of `submit`/`input`/`change` handler literals,
     /// so `event.target.value` inside them seeds as `form.value` (#72).
     pub(super) form_handler_spans: BTreeSet<(usize, usize)>,
+    /// Byte-range spans of JSX-gated component functions/arrows
+    /// (PR3 #74), so their first parameter seeds as `component.prop`.
+    pub(super) component_spans: BTreeSet<(usize, usize)>,
+    /// Byte-range spans of instance methods/constructor/arrow class
+    /// properties of component classes (PR3 #74), so `this.props.*`
+    /// seeds inside them.
+    pub(super) component_class_method_spans: BTreeSet<(usize, usize)>,
     /// Enclosing function frames (see [`FnFrame`]).
     pub(super) fn_frames: Vec<FnFrame>,
     /// Function/arrow spans whose first parameter is seeded with a known

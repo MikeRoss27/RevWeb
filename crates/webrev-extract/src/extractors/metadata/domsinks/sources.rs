@@ -7,8 +7,10 @@
 /// (`location.*`, `postMessage` data): a traced flow is a concrete DOM-XSS
 /// candidate. `Conditional` sources need a prior write the attacker may or
 /// may not control (web storage, cookies, `window.name`, referrer, history
-/// state) or a form field's current value (`form.value`, PR3 #72: the
-/// same-page user typed it, so form-to-`innerHTML` is often self-XSS):
+/// state), a form field's current value (`form.value`, PR3 #72: the
+/// same-page user typed it, so form-to-`innerHTML` is often self-XSS),
+/// or a component prop (`component.prop`, PR3 #74: the caller may or
+/// may not feed it from a real source):
 /// the flow is real but its exploitability depends on that write, so
 /// it is reported one confidence notch lower and tagged in the finding.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,7 +37,7 @@ pub(super) fn tier_of_origin(origin: &str) -> Tier {
     let head = origin.split(" -> ").next().unwrap_or(origin);
     match head {
         "document.cookie" | "document.referrer" | "window.name" | "localStorage"
-        | "sessionStorage" | "history.state" | "form.value" => Tier::Conditional,
+        | "sessionStorage" | "history.state" | "form.value" | "component.prop" => Tier::Conditional,
         _ if head.starts_with("localStorage") || head.starts_with("sessionStorage") => {
             Tier::Conditional
         }
@@ -72,6 +74,20 @@ pub(super) const TAINT_SOURCE_HINTS: &[&str] = &[
     ".value",
     "formdata",
     ".val(",
+    // Component props (PR3 #74): `props.*` / `this.props.*` reads,
+    // React imports/wrappers, `dangerouslySetInnerHTML`, and JSX
+    // markup (a JSX-returning function is a component even when its
+    // props are destructured and the word `props` never appears).
+    "props",
+    "react",
+    "__html",
+    // JSX-return shapes (not bare `</`, which static HTML strings
+    // in sink assignments also contain).
+    "return <",
+    "=> <",
+    "? <",
+    ": <",
+    "&& <",
 ];
 
 /// Plain pass-through calls: taint and its context flags are preserved.

@@ -585,3 +585,6 @@ fn pr72_adversarial_cases() {
 
 // PR3 #73 element-binding coverage lives in the included file (same scope).
 include!("domsinks/domsinks_tests_pr73.rs");
+
+// PR3 #74 component-props coverage lives in the included file (same scope).
+include!("domsinks/domsinks_tests_pr74.rs");

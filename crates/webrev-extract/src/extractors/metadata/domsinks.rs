@@ -28,7 +28,12 @@
 //!      `document.forms[…].elements[…].value`, `form.<field>.value`
 //!      on a form-named binding, `event.target.value` inside a
 //!      `submit`/`input`/`change` handler, `FormData.get(…)`, and
-//!      jQuery `$(…).val()` getter — never a generic `config.value`).
+//!      jQuery `$(…).val()` getter — never a generic `config.value`;
+//!      and JSX-gated component props seeded as `component.prop`,
+//!      PR3 #74: `props.*`, destructured props and `this.props.*`
+//!      only in a capitalized/JSX-returning/`memo`/`forwardRef`
+//!      component or a `Component` subclass — never a plain
+//!      utility's `props` parameter).
 //!      Direct source → sink flows are `High`
 //!      confidence; laundered values and conditional sources are `Medium`.
 //!    - **Sinks:** assignment to `.innerHTML`/`.outerHTML`/`.srcdoc`,
@@ -79,9 +84,9 @@
 //! receivers, within one file and across explicit module imports.
 //! Async summaries materialise on `await`/`.then`; generators, `this.*`
 //! state across methods, captured mutable outer state and unknown
-//! callbacks are not modeled, intermediate element variables
-//! (`const i = document.querySelector('input'); i.value`, issue #73)
-//! do not seed `form.value` yet, and an unknown call's result is
+//! callbacks are not modeled, a renamed component parameter
+//! (`function Card(p)`) does not seed `component.prop`, and an
+//! unknown call's result is
 //! conservatively tainted when an argument is. Traced flows carry a
 //! calibrated, explainable confidence score (TECH-11) whose level
 //! preserves the historical High/Medium rule.

@@ -5,7 +5,8 @@ use super::super::ast::{member_expr_path, member_prop_name};
 use super::super::sources::{known_source, Tier};
 use super::origin::regex_literal_source;
 use super::{
-    literal_prefix, nav_prefix_is_fixed, ElemKind, Taint, TaintVisitor, FORM_VALUE_ORIGIN,
+    literal_prefix, member_chain, nav_prefix_is_fixed, ChainSegment, ElemKind, Taint, TaintVisitor,
+    COMPONENT_PROP_ORIGIN, FORM_VALUE_ORIGIN,
 };
 use swc_core::ecma::ast::{
     AssignExpr, AssignOp, AssignTarget, BinaryOp, CallExpr, Callee, Expr, MemberExpr, OptChainBase,
@@ -339,6 +340,16 @@ impl TaintVisitor {
         // verdict above wins first, so a known-clean recorded field
         // on a form-named data object stays clean. A generic
         // `config.value` matches none of the shapes and falls through.
+        // Component prop read (PR3 #74): `this.props.*` inside a
+        // component class method (arrows capture the instance; a
+        // nested plain function resets it). The heap verdict above
+        // still wins for a recorded-clean property.
+        if self.is_this_props_member(m) {
+            return Some(Taint::direct(
+                COMPONENT_PROP_ORIGIN.to_owned(),
+                Tier::Conditional,
+            ));
+        }
         if member_prop_name(m).as_deref() == Some("value") && self.is_form_value_member(m) {
             return Some(Taint::direct(
                 FORM_VALUE_ORIGIN.to_owned(),
@@ -383,6 +394,25 @@ impl TaintVisitor {
     /// `config.value`, a bare form/collection `.value`, and a binding
     /// reassigned or shadowed away from an element match none of
     /// these and fall through.
+    /// Is this member access `this.props` or `this.props.<field>…`
+    /// where `this` is a component instance (PR3 #74)?
+    fn is_this_props_member(&self, m: &MemberExpr) -> bool {
+        if !self
+            .fn_frames
+            .last()
+            .is_some_and(|frame| frame.this_is_component)
+        {
+            return false;
+        }
+        match member_chain(&Expr::Member(m.clone())) {
+            Some((Expr::This(_), segments)) => matches!(
+                segments.first(),
+                Some(ChainSegment::Prop(prop)) if prop == "props"
+            ),
+            _ => false,
+        }
+    }
+
     fn is_form_value_member(&self, m: &MemberExpr) -> bool {
         self.element_kind_of(&m.obj) == Some(ElemKind::Control)
     }
