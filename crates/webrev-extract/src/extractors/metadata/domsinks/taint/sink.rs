@@ -158,6 +158,7 @@ impl TaintVisitor {
                 self.record_literal_props(&name, &assign.right);
                 self.note_regex_binding(&name, &assign.right);
                 self.note_formdata_binding(&name, &assign.right);
+                self.note_element_binding(&name, &assign.right);
             }
             // `x += tainted` / `x ||= tainted` union with the previous
             // value: they must never *erase* existing taint, and they add
@@ -168,12 +169,17 @@ impl TaintVisitor {
             | AssignOp::NullishAssign => {
                 let merged = Taint::union_opt(self.lookup(&name), self.classify(&assign.right));
                 match merged {
-                    Some(taint) => self.insert_taint(name, taint),
+                    Some(taint) => self.insert_taint(name.clone(), taint),
                     None => self.clear_var(&name),
                 }
+                // `el += …` yields a string/number, not the element.
+                self.note_element_kind(&name, None);
             }
             // Numeric compound ops (`x -= tainted`, ...) yield a number.
-            _ => self.clear_var(&name),
+            _ => {
+                self.clear_var(&name);
+                self.note_element_kind(&name, None);
+            }
         }
     }
 

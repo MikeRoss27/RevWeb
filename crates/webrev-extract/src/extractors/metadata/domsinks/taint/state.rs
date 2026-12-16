@@ -5,7 +5,7 @@ use super::super::ast::{member_expr_path, member_prop_name};
 use super::super::sinks::{NON_STRING_RESULT_CALLS, SIDE_EFFECT_METHOD_CALLS};
 use super::{member_chain, ChainSegment, ImportedFunction, Taint, TaintVisitor};
 use std::collections::{BTreeMap, BTreeSet};
-use swc_core::ecma::ast::{Callee, Expr, ExprOrSpread};
+use swc_core::ecma::ast::{Expr, ExprOrSpread};
 
 impl TaintVisitor {
     pub(in super::super) fn new() -> Self {
@@ -22,6 +22,7 @@ impl TaintVisitor {
             form_handler_spans: BTreeSet::new(),
             fn_frames: Vec::new(),
             seeded_params: BTreeMap::new(),
+            seeded_element_params: BTreeMap::new(),
             heap_used: false,
             traces: Vec::new(),
             trace_contexts: Vec::new(),
@@ -58,27 +59,6 @@ impl TaintVisitor {
                 }
             }
             _ => false,
-        }
-    }
-
-    /// `document.<method>(...)` call shape, returning the method name.
-    pub(super) fn document_call_method(&self, expr: &Expr) -> Option<String> {
-        let Expr::Call(call) = expr else {
-            return None;
-        };
-        let Callee::Expr(callee) = &call.callee else {
-            return None;
-        };
-        let Expr::Member(m) = &**callee else {
-            return None;
-        };
-        if call.args.is_empty() || call.args.iter().any(|arg| arg.spread.is_some()) {
-            return None;
-        }
-        if self.is_document_global(&m.obj) {
-            member_prop_name(m)
-        } else {
-            None
         }
     }
 
@@ -263,7 +243,7 @@ impl TaintVisitor {
     /// plus each parameter→return flow substituted with the actual
     /// argument taint. No return flow means the callee's result is
     /// clean (e.g. it sanitizes) — that is the summary's verdict.
-    pub(in super::super) fn summary_return_taint(
+    pub(super) fn summary_return_taint(
         &self,
         function: &ImportedFunction,
         args: &[ExprOrSpread],
@@ -272,10 +252,11 @@ impl TaintVisitor {
         let mut result = function.returns.clone().map(|origin| Taint {
             ambiguous: function.ambiguous,
             html_safe: function.returns_html_safe,
+            attr_safe: function.returns_attr_safe,
             nav_safe: function.returns_nav_safe,
             ..Taint::from_origin(origin)
         });
-        for (index, suffix, html_safe, nav_safe) in &function.param_returns {
+        for (index, suffix, html_safe, nav_safe, attr_safe) in &function.param_returns {
             let Some(arg) = args.get(*index).filter(|arg| arg.spread.is_none()) else {
                 continue;
             };
@@ -284,6 +265,7 @@ impl TaintVisitor {
                     origin: format!("{}{suffix}", taint.origin),
                     direct: false,
                     html_safe: *html_safe || taint.html_safe && suffix.is_empty(),
+                    attr_safe: *attr_safe || taint.attr_safe && suffix.is_empty(),
                     nav_safe: *nav_safe,
                     ambiguous: taint.ambiguous || function.ambiguous,
                     ..taint

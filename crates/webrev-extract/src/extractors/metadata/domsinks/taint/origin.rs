@@ -1,8 +1,10 @@
-//! Origin-guard recognition for `message` handlers and regex-pattern
-//! helpers for the extraction-safety rule.
+//! Origin-guard recognition for `message` handlers, regex-pattern
+//! helpers for the extraction-safety rule and the `.replace()`
+//! strip/encode sanitizer recognition.
 
 use super::super::ast::{member_expr_path, member_prop_name};
-use swc_core::ecma::ast::{Callee, Expr, Lit};
+use std::collections::BTreeSet;
+use swc_core::ecma::ast::{Callee, Expr, ExprOrSpread, Lit};
 
 /// Is `expr` exactly `{param}.origin`?
 fn is_origin_member(expr: &Expr, param: &str) -> bool {
@@ -202,4 +204,159 @@ pub(super) fn regex_is_html_safe(source: &str) -> bool {
         }
     }
     true
+}
+
+/// HTML metacharacters one `.replace()` / `.replaceAll()` link
+/// neutralises, if it recognizably does: entity-encoding a single
+/// character (`replace(/</g, '&lt;')`), stripping characters
+/// globally (`replace(/[<>&]/g, '')`, `replace(/</g, '')`), or an
+/// allowlist strip that removes them (`replace(/[^a-z0-9 ]/g, '')`).
+/// Used to recognise links of a sanitizing chain without mistaking
+/// an arbitrary, unrelated `.replace()` call for one. A string
+/// pattern only counts under `replaceAll`: plain `replace('<', …)`
+/// rewrites the first occurrence only and leaves the rest live.
+pub(super) fn replace_neutralizes_chars(
+    args: &[ExprOrSpread],
+    method: &str,
+) -> Option<BTreeSet<char>> {
+    let [pattern, replacement] = args else {
+        return None;
+    };
+    if pattern.spread.is_some() || replacement.spread.is_some() {
+        return None;
+    }
+    let Expr::Lit(Lit::Str(replacement)) = &*replacement.expr else {
+        return None;
+    };
+    let replacement = replacement.value.to_string_lossy();
+    // Global regex pattern: single character or character class.
+    if let Expr::Lit(Lit::Regex(r)) = &*pattern.expr {
+        if !r.flags.as_ref().contains('g') {
+            return None;
+        }
+        let source = r.exp.as_ref();
+        if let Some(target) = single_char_regex_source(source) {
+            return neutralized_single(target, &replacement);
+        }
+        let (negated, explicit, ranges) = regex_class(source)?;
+        if !replacement.is_empty() {
+            return None;
+        }
+        let in_class =
+            |c: char| explicit.contains(&c) || ranges.iter().any(|(lo, hi)| *lo <= c && c <= *hi);
+        let neutralized: BTreeSet<char> = "&<>\"'"
+            .chars()
+            .filter(|c| in_class(*c) != negated)
+            .collect();
+        return (!neutralized.is_empty()).then_some(neutralized);
+    }
+    // String pattern: only `replaceAll` rewrites every occurrence.
+    if method != "replaceAll" {
+        return None;
+    }
+    let Expr::Lit(Lit::Str(s)) = &*pattern.expr else {
+        return None;
+    };
+    neutralized_single(single_char(&s.value.to_string_lossy())?, &replacement)
+}
+
+/// One character neutralised by an entity replacement or by
+/// stripping it to the empty string.
+fn neutralized_single(target: char, replacement: &str) -> Option<BTreeSet<char>> {
+    if !"&<>\"'".contains(target) {
+        return None;
+    }
+    if replacement.is_empty() {
+        return Some(BTreeSet::from([target]));
+    }
+    let entities: &[&str] = match target {
+        '&' => &["&amp;"],
+        '<' => &["&lt;"],
+        '>' => &["&gt;"],
+        '"' => &["&quot;"],
+        '\'' => &["&#39;", "&apos;"],
+        _ => return None,
+    };
+    entities
+        .iter()
+        .any(|entity| replacement.eq_ignore_ascii_case(entity))
+        .then(|| BTreeSet::from([target]))
+}
+
+/// Parse a regex character class (`[<>&]`, `[^a-z0-9\s]`): negated
+/// flag, explicit characters and ranges. `\d`/`\w`/`\s` classes are
+/// expanded to the ranges they cover for the metacharacter test;
+/// hex/unicode escapes bail out (`None`) rather than guess.
+type RegexClass = (bool, BTreeSet<char>, Vec<(char, char)>);
+
+fn regex_class(source: &str) -> Option<RegexClass> {
+    let inner = source.strip_prefix('[')?.strip_suffix(']')?;
+    let (negated, inner) = match inner.strip_prefix('^') {
+        Some(rest) => (true, rest),
+        None => (false, inner),
+    };
+    let mut explicit = BTreeSet::new();
+    let mut ranges = Vec::new();
+    let mut chars = inner.chars().peekable();
+    let mut previous: Option<char> = None;
+    while let Some(c) = chars.next() {
+        let c = if c == '\\' {
+            match chars.next()? {
+                'd' => {
+                    ranges.push(('0', '9'));
+                    previous = None;
+                    continue;
+                }
+                'w' => {
+                    ranges.extend([('a', 'z'), ('A', 'Z'), ('0', '9')]);
+                    explicit.insert('_');
+                    previous = None;
+                    continue;
+                }
+                's' => {
+                    explicit.extend([' ', '\t', '\n', '\r']);
+                    previous = None;
+                    continue;
+                }
+                'x' | 'u' | 'p' | 'P' => return None,
+                escaped => escaped,
+            }
+        } else {
+            c
+        };
+        if c == '-' {
+            if let (Some(lo), Some(&next)) = (previous, chars.peek()) {
+                if next != ']' {
+                    let hi = chars.next()?;
+                    let hi = if hi == '\\' { chars.next()? } else { hi };
+                    ranges.push((lo, hi));
+                    explicit.remove(&lo);
+                    previous = None;
+                    continue;
+                }
+            }
+            explicit.insert('-');
+            previous = Some('-');
+            continue;
+        }
+        explicit.insert(c);
+        previous = Some(c);
+    }
+    Some((negated, explicit, ranges))
+}
+
+/// A string that is exactly one character.
+fn single_char(value: &str) -> Option<char> {
+    let mut chars = value.chars();
+    let only = chars.next()?;
+    chars.next().is_none().then_some(only)
+}
+
+/// A regex source that matches exactly one (optionally backslash-escaped)
+/// character, e.g. `&`, `<` or `\<`.
+fn single_char_regex_source(source: &str) -> Option<char> {
+    match source.chars().collect::<Vec<_>>().as_slice() {
+        [c] | ['\\', c] => Some(*c),
+        _ => None,
+    }
 }
