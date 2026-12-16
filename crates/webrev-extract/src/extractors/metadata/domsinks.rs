@@ -33,9 +33,18 @@
 //!      PR3 #74: `props.*`, destructured props and `this.props.*`
 //!      only in a capitalized/JSX-returning/`memo`/`forwardRef`
 //!      component or a `Component` subclass — never a plain
-//!      utility's `props` parameter).
+//!      utility's `props` parameter), and unverified (`function
+//!      parameter (unverified caller)`, PR3 #76: the parameter of a
+//!      top-level/exported function never called or referenced in
+//!      its own file, whose external caller may feed it anything;
+//!      nested functions, callbacks, object/class methods and
+//!      module-private dead code in an ESM/CommonJS file are not
+//!      candidates, and an in-file call — even with literals, even
+//!      when the function is also exported — disqualifies it).
 //!      Direct source → sink flows are `High`
-//!      confidence; laundered values and conditional sources are `Medium`.
+//!      confidence; laundered values and conditional sources are `Medium`;
+//!      unverified-caller flows are `Low` and are measured separately
+//!      from verified flows, never pooled with them.
 //!    - **Sinks:** assignment to `.innerHTML`/`.outerHTML`/`.srcdoc`,
 //!      `document.write(`/`writeln(`, `eval(`, `new Function(`,
 //!      string `setTimeout`/`setInterval`, `.insertAdjacentHTML(`,

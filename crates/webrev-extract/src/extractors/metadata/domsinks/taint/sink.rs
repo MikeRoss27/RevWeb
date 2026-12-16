@@ -49,6 +49,9 @@ impl TaintVisitor {
             source_tier: match taint.tier {
                 Tier::Direct => webrev_core::SourceTier::Direct,
                 Tier::Conditional => webrev_core::SourceTier::Conditional,
+                // Unknown provenance (PR3 #76): base + sink points
+                // only, which stays `Low` (43 HTML/code, 35 nav).
+                Tier::Unverified => webrev_core::SourceTier::Unknown,
             },
             direct: taint.direct,
             // A contextual encoding that does not neutralise this

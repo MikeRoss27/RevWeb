@@ -150,10 +150,13 @@ fn tech2_storage_history_name_sources_are_conditional_medium() {
         "function f(location) { el.innerHTML = location.hash; }",
         "const document = makeDoc(); el.innerHTML = document.cookie;",
     ] {
+        // No storage/global source seed; a shadowed-global parameter
+        // of a never-called helper may still surface as the `Low`
+        // unverified-caller tier (#76).
         assert!(
-            traced(js).is_empty(),
+            traced_verified(js).is_empty(),
             "unexpected flow: {js}: {:?}",
-            traced(js)
+            traced_verified(js)
         );
     }
 }

@@ -22,6 +22,7 @@ impl TaintVisitor {
             form_handler_spans: BTreeSet::new(),
             component_spans: BTreeSet::new(),
             component_class_method_spans: BTreeSet::new(),
+            unverified_spans: BTreeSet::new(),
             fn_frames: Vec::new(),
             seeded_params: BTreeMap::new(),
             seeded_element_params: BTreeMap::new(),
