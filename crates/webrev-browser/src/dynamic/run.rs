@@ -28,7 +28,25 @@ use std::time::{Duration, Instant};
 /// coverage: policy-refused intents are recorded separately from endpoints.
 /// `ObserveOnly` disables driven interactions and unsafe HTTP methods; it cannot
 /// guarantee an application has no side effects on GET or through page scripts.
-pub async fn run_dynamic_with_report(
+///
+/// The future is boxed: the sequential driver state is ~16 KiB, and an
+/// unboxed future that large bloats every caller's future (clippy
+/// `large_futures` on the pinned CI toolchain).
+#[must_use]
+pub fn run_dynamic_with_report<'a>(
+    pool: &'a BrowserPool,
+    profile: &'a BrowserProfile,
+    url: &'a str,
+    duration: Duration,
+    session: SessionId,
+    cancel: CancellationToken,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DynamicRunReport>> + Send + 'a>> {
+    Box::pin(run_dynamic_with_report_inner(
+        pool, profile, url, duration, session, cancel,
+    ))
+}
+
+async fn run_dynamic_with_report_inner(
     pool: &BrowserPool,
     profile: &BrowserProfile,
     url: &str,
