@@ -219,7 +219,7 @@ mod tests {
         let first: Vec<_> = resolver.resolve(name).await.unwrap().collect();
         let name = Name::from_str("LOCALHOST").unwrap();
         let second: Vec<_> = resolver.resolve(name).await.unwrap().collect();
-        assert!(!first.is_empty());
+        assert_ne!(first, [] as [std::net::SocketAddr; 0]);
         assert_eq!(first, second);
         assert!(first.iter().all(|addr| addr.port() == 0));
     }
@@ -289,7 +289,7 @@ mod tests {
                 resolver
                     .resolve(Name::from_str("slow.example.test").unwrap())
                     .await
-                    .map(|addrs| addrs.count())
+                    .map(std::iter::Iterator::count)
             })
         };
         // Give the slow lookup a head start so it holds its slot first.

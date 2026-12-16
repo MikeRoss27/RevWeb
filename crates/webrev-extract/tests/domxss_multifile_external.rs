@@ -120,23 +120,7 @@ fn pinned_external_multifile_dom_xss_diagnostic() {
         assert!(files.contains_key("sink.js"), "missing sink.js in {id}");
 
         // Keep independent ASTs and link only explicit, resolved ES imports.
-        let session = SessionId::new();
-        let modules: Vec<_> = files
-            .iter()
-            .filter_map(|(path, source)| {
-                if !path.ends_with(".js") {
-                    return None;
-                }
-                Some(ExtractInput::new(
-                    session,
-                    Some(format!("https://multifile-domxss.test/{id}/{path}")),
-                    ContentKind::JavaScript,
-                    source
-                        .as_str()
-                        .unwrap_or_else(|| panic!("non-string JavaScript in {id}/{path}")),
-                ))
-            })
-            .collect();
+        let modules = js_modules(files, id, SessionId::new());
         let mut findings: Vec<_> = modules
             .iter()
             .flat_map(|input| extractor.extract(input))
@@ -172,6 +156,40 @@ fn pinned_external_multifile_dom_xss_diagnostic() {
         }
     }
 
+    assert_multifile_totals(MultifileTotals {
+        ids: &ids,
+        unique_pairs: &unique_pairs,
+        per_method: &per_method,
+        method_coverage,
+        modeled_pairs: &modeled_pairs,
+        detected_modeled_pairs: &detected_modeled_pairs,
+        raw_signal_cases,
+        modeled: &modeled,
+    });
+}
+
+struct MultifileTotals<'a> {
+    ids: &'a BTreeSet<String>,
+    unique_pairs: &'a BTreeSet<(String, String)>,
+    per_method: &'a BTreeMap<String, usize>,
+    method_coverage: BTreeMap<String, CoverageCounts>,
+    modeled_pairs: &'a BTreeSet<(String, String)>,
+    detected_modeled_pairs: &'a BTreeSet<(String, String)>,
+    raw_signal_cases: usize,
+    modeled: &'a CoverageCounts,
+}
+
+fn assert_multifile_totals(totals: MultifileTotals<'_>) {
+    let MultifileTotals {
+        ids,
+        unique_pairs,
+        per_method,
+        method_coverage,
+        modeled_pairs,
+        detected_modeled_pairs,
+        raw_signal_cases,
+        modeled,
+    } = totals;
     assert_eq!(ids.len(), 342);
     assert_eq!(unique_pairs.len(), 69);
     assert_eq!(modeled.cases, 122);
@@ -180,7 +198,7 @@ fn pinned_external_multifile_dom_xss_diagnostic() {
         "pinned ES value/function-import coverage must not silently regress"
     );
     assert_eq!(
-        per_method,
+        *per_method,
         BTreeMap::from([
             ("type01".to_owned(), 69),
             ("type02".to_owned(), 66),
@@ -190,14 +208,14 @@ fn pinned_external_multifile_dom_xss_diagnostic() {
         ])
     );
     eprintln!(
-        "external multi-file DOM XSS: raw unrelated-or-matching flow signals on {raw_signal_cases}/342 cases; modeled-category exact-flow coverage across explicitly linked module ASTs: matched={} unmatched={} / {}; unique pairs with a match={}/{}; all unique pairs={} (variants are correlated)",
-        modeled.hits,
-        modeled.cases - modeled.hits,
-        modeled.cases,
-        detected_modeled_pairs.len(),
-        modeled_pairs.len(),
-        unique_pairs.len(),
-    );
+    "external multi-file DOM XSS: raw unrelated-or-matching flow signals on {raw_signal_cases}/342 cases; modeled-category exact-flow coverage across explicitly linked module ASTs: matched={} unmatched={} / {}; unique pairs with a match={}/{}; all unique pairs={} (variants are correlated)",
+    modeled.hits,
+    modeled.cases - modeled.hits,
+    modeled.cases,
+    detected_modeled_pairs.len(),
+    modeled_pairs.len(),
+    unique_pairs.len(),
+);
     for (method, counts) in method_coverage {
         eprintln!(
             "{method}: exact-flow multi-file coverage matched={} unmatched={} / {}",
@@ -207,4 +225,30 @@ fn pinned_external_multifile_dom_xss_diagnostic() {
         );
     }
     eprintln!("detected in-scope source/sink pairs: {detected_modeled_pairs:?}");
+}
+
+fn js_modules(
+    files: &serde_json::Map<String, Value>,
+    id: &str,
+    session: SessionId,
+) -> Vec<ExtractInput> {
+    files
+        .iter()
+        .filter_map(|(path, source)| {
+            let is_js = std::path::Path::new(path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("js"));
+            if !is_js {
+                return None;
+            }
+            Some(ExtractInput::new(
+                session,
+                Some(format!("https://multifile-domxss.test/{id}/{path}")),
+                ContentKind::JavaScript,
+                source
+                    .as_str()
+                    .unwrap_or_else(|| panic!("non-string JavaScript in {id}/{path}")),
+            ))
+        })
+        .collect()
 }

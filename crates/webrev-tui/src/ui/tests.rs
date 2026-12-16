@@ -124,7 +124,7 @@ fn graph_navigation_follows_relations_and_restores_the_filtered_selection() {
     assert!(render_text(&mut app).contains("▶ ← reveals"));
     app.toggle_detail();
     assert_eq!(app.selected_graph_node().unwrap().1.label, script);
-    assert!(app.filter.is_empty());
+    assert_eq!(app.filter, "");
     assert!(render_text(&mut app).contains("→ reveals"));
 
     app.toggle_detail();
@@ -151,7 +151,7 @@ fn graph_navigation_follows_relations_and_restores_the_filtered_selection() {
     assert!(render_text(&mut app).contains("▶ ← reveals"));
 
     app.toggle_detail();
-    assert!(app.filter.is_empty());
+    assert_eq!(app.filter, "");
     app.select_tab(Tab::Endpoints);
     assert_eq!(app.filter, "/api/USERS");
     app.select_tab(Tab::Graph);
@@ -361,7 +361,7 @@ fn filter_flow_narrows_confirms_and_cancels() {
         KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
         &mut app,
     );
-    assert!(app.filter.is_empty());
+    assert_eq!(app.filter, "");
     filter_key(press(KeyCode::Char('x')), &mut app);
     filter_key(press(KeyCode::Esc), &mut app);
     assert!(!app.filtering && app.filter.is_empty());

@@ -35,6 +35,13 @@ def main():
 
     root_manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
     package, _, deps = root_manifest.partition("[workspace.dependencies]\n")
+    # Member crates inherit `[lints] workspace = true`; the exported
+    # workspace must carry the same lint policy or Cargo refuses to load
+    # their manifests.
+    lints = ""
+    if "[workspace.lints" in package:
+        lints = "[workspace.lints" + package.split("[workspace.lints", 1)[1]
+        lints = lints.split("\n[workspace.package]\n", 1)[0] + "\n\n"
     package = "[workspace.package]\n" + package.split("[workspace.package]\n", 1)[1]
     dep_lines = []
     for line in deps.split("\n[", 1)[0].splitlines():
@@ -46,7 +53,7 @@ def main():
 
     members = ", ".join(f'"crates/{name}"' for name in MEMBERS)
     manifest = f'[workspace]\nresolver = "2"\nmembers = [{members}]\n\n'
-    manifest += package + "[workspace.dependencies]\n" + "\n".join(dep_lines)
+    manifest += lints + package + "[workspace.dependencies]\n" + "\n".join(dep_lines)
     manifest += '\n\n[profile.release]\nlto = "thin"\nstrip = true\n'
     (target / "Cargo.toml").write_text(manifest, encoding="utf-8")
     shutil.copyfile(ROOT / "Cargo.lock", target / "Cargo.lock")

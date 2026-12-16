@@ -64,21 +64,25 @@ fn imported_default_message_handler_links_across_files() {
 #[test]
 fn non_message_imported_handlers_and_local_functions_are_not_linked() {
     // Wrong event name: never a handler.
-    assert!(flows(&[
-        ("handler.js", "export function onMsg(e) { eval(e.data); }"),
-        (
-            "main.js",
-            "import {onMsg} from './handler.js'; window.addEventListener('click', onMsg);",
-        ),
-    ])
-    .is_empty());
+    assert_eq!(
+        flows(&[
+            ("handler.js", "export function onMsg(e) { eval(e.data); }"),
+            (
+                "main.js",
+                "import {onMsg} from './handler.js'; window.addEventListener('click', onMsg);",
+            ),
+        ]),
+        [] as [webrev_core::Finding; 0]
+    );
     // Not imported from elsewhere: ordinary same-file linking already covers
     // this and is unaffected.
-    assert!(flows(&[(
-        "only.js",
-        "function onMsg(e) { eval(e.data); } window.addEventListener('message', onMsg);",
-    )])
-    .is_empty());
+    assert_eq!(
+        flows(&[(
+            "only.js",
+            "function onMsg(e) { eval(e.data); } window.addEventListener('message', onMsg);",
+        )]),
+        [] as [webrev_core::Finding; 0]
+    );
 }
 
 /// `addEventListener('message', table[key])`: a computed registration never
@@ -86,41 +90,44 @@ fn non_message_imported_handlers_and_local_functions_are_not_linked() {
 /// explicitly scoped boundary documented in `domsinks/modules/handlers.rs`.
 #[test]
 fn computed_message_handler_registration_is_not_tracked() {
-    assert!(flows(&[
+    assert_eq!(flows(&[
         ("handler.js", "export function onMsg(e) { eval(e.data); }"),
         (
             "main.js",
             "import {onMsg} from './handler.js'; const table = {onMsg}; window.addEventListener('message', table['onMsg']);",
         ),
-    ])
-    .is_empty());
+    ]), [] as [webrev_core::Finding; 0]);
 }
 
 /// A namespace-imported handler (`ns.onMsg`) is also out of scope for this
 /// feature: only a plain identifier is followed.
 #[test]
 fn namespace_member_message_handler_registration_is_not_tracked() {
-    assert!(flows(&[
-        ("handler.js", "export function onMsg(e) { eval(e.data); }"),
-        (
-            "main.js",
-            "import * as ns from './handler.js'; window.addEventListener('message', ns.onMsg);",
-        ),
-    ])
-    .is_empty());
+    assert_eq!(
+        flows(&[
+            ("handler.js", "export function onMsg(e) { eval(e.data); }"),
+            (
+                "main.js",
+                "import * as ns from './handler.js'; window.addEventListener('message', ns.onMsg);",
+            ),
+        ]),
+        [] as [webrev_core::Finding; 0]
+    );
 }
 
 /// A handler reached only through a re-export barrel is out of scope: the
 /// import must resolve directly to the declaring module.
 #[test]
 fn reexported_message_handler_is_not_tracked() {
-    assert!(flows(&[
-        ("handler.js", "export function onMsg(e) { eval(e.data); }"),
-        ("barrel.js", "export {onMsg} from './handler.js';"),
-        (
-            "main.js",
-            "import {onMsg} from './barrel.js'; window.addEventListener('message', onMsg);",
-        ),
-    ])
-    .is_empty());
+    assert_eq!(
+        flows(&[
+            ("handler.js", "export function onMsg(e) { eval(e.data); }"),
+            ("barrel.js", "export {onMsg} from './handler.js';"),
+            (
+                "main.js",
+                "import {onMsg} from './barrel.js'; window.addEventListener('message', onMsg);",
+            ),
+        ]),
+        [] as [webrev_core::Finding; 0]
+    );
 }

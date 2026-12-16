@@ -166,7 +166,10 @@ mod tests {
                 r#"{"id":"c7dd28ca-358b-4a15-b883-60c76c36a271","timestamp":1,"matcher":{},"prerendered":[1]}"#,
             ),
         ] {
-            assert!(NuxtExtractor.extract(&input(url, body)).is_empty());
+            assert_eq!(
+                NuxtExtractor.extract(&input(url, body)),
+                [] as [webrev_core::Finding; 0]
+            );
         }
     }
 }
