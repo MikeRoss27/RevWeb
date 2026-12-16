@@ -20,7 +20,7 @@ fn through(value: &ExportValue, parsed: &ParsedModule) -> ExportValue {
 
 /// Names the module declares itself; they hide any re-exported name.
 fn own_names(parsed: &ParsedModule) -> BTreeSet<String> {
-    let mut names: BTreeSet<_> = exported_locals(&parsed.module)
+    let mut names: BTreeSet<_> = exported_locals(parsed.module)
         .into_iter()
         .map(|(exported, _)| exported)
         .collect();
@@ -62,8 +62,20 @@ pub(super) fn named_reexports(
             if own.contains(&alias) && alias != "default" {
                 continue;
             }
-            if let Some(value) = exports.get(&(url.clone(), original)) {
-                result.insert(alias, through(value, parsed));
+            if let Some(value) = exports.get(&(url.clone(), original.clone())) {
+                result.insert(alias.clone(), through(value, parsed));
+            }
+            // Member callables of a re-exported object/class follow it
+            // under the alias (TECH-4).
+            let prefix = format!("{original}.");
+            let members = exports
+                .range((url.clone(), prefix.clone())..)
+                .take_while(|((module, name), _)| *module == url && name.starts_with(&prefix));
+            for ((_, name), value) in members {
+                result.insert(
+                    format!("{alias}{}", &name[original.len()..]),
+                    through(value, parsed),
+                );
             }
         }
     }

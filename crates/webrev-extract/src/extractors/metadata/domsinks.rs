@@ -8,28 +8,52 @@
 //! 1. **Static taint pass (swc AST, [`Source::JsAst`]).** A lightweight,
 //!    *intra-procedural* taint tracker walks the module and reports flows of
 //!    the form `source -> sink` (e.g. `DOM XSS: location.hash -> el.innerHTML`).
-//!    A flow is reported when a sink's argument / right-hand side is:
-//!    (a) directly a taint source, (b) a variable previously assigned a tainted
-//!    value in an enclosing scope, or (c) a string concatenation / template
-//!    literal containing a tainted value. Direct source → sink flows are
-//!    `High` confidence; flows laundered through a variable or a
-//!    concatenation are `Medium`.
-//!    - **Sources:** `location`, `location.href`/`search`/`hash`/`pathname`,
-//!      `document.URL`/`documentURI`/`referrer`/`cookie`/`baseURI`,
-//!      `window.name`, and, inside a `message` event handler, the handler's
-//!      first parameter and its `.data` property (`event.data` / `e.data`).
-//!    - **Sinks:** assignment to `.innerHTML`/`.outerHTML`, `document.write(`
-//!      / `writeln(`, `eval(`, `new Function(`, `.insertAdjacentHTML(`,
-//!      assignment to `location` / `location.href`, and the React
-//!      `dangerouslySetInnerHTML` `{__html: …}` property.
+//!    Taint propagates through variables, concatenation/template literals,
+//!    ternaries, optional chaining, `await`, sequence and assignment
+//!    expressions, compound assignment (`x += tainted` never erases taint),
+//!    computed members with literal keys (`el['innerHTML']`), unknown
+//!    function/method calls, and a bounded heap model (object/array
+//!    properties, destructuring, spread, `Object.assign`, `JSON.parse`,
+//!    `arr.push`/`arr[i]`; see `taint::heap`). Forms whose result cannot
+//!    carry the text (`typeof`, comparisons, arithmetic, `.length`, ...)
+//!    stay clean.
+//!    - **Sources, by controllability tier:** direct (`location`,
+//!      `location.href`/`search`/`hash`/`pathname`,
+//!      `document.URL`/`documentURI`/`baseURI`, `postMessage` handler
+//!      `event.data`) and conditional (`document.cookie`/`referrer`,
+//!      `window.name`, `localStorage`/`sessionStorage` reads,
+//!      `history.state`). Direct source → sink flows are `High`
+//!      confidence; laundered values and conditional sources are `Medium`.
+//!    - **Sinks:** assignment to `.innerHTML`/`.outerHTML`/`.srcdoc`,
+//!      `document.write(`/`writeln(`, `eval(`, `new Function(`,
+//!      string `setTimeout`/`setInterval`, `.insertAdjacentHTML(`,
+//!      `.setHTMLUnsafe(`, jQuery `.html()`/insertion methods/`$(...)`,
+//!      event-handler attributes, `setAttribute` with a dangerous
+//!      attribute, navigation assignment (`.href`, form `.action`,
+//!      `.formAction`, frame/script `.src`, `location.assign`/`replace`,
+//!      `window.open`), and React `dangerouslySetInnerHTML` `{__html: …}`.
+//!    - **Sanitizers are contextual.** Full HTML sanitizers
+//!      (`DOMPurify.sanitize`, `sanitizeHtml`, js-xss `xss`/`filterXSS`,
+//!      a `<`/`>` entity-encoding replace chain) clear taint. Contextual
+//!      encoders (`encodeURIComponent`, `_.escape`, `he.encode`,
+//!      `escapeHtml`, Trusted Types `createHTML`, metacharacter-free
+//!      regex extraction) mark the value HTML-safe only: still reported
+//!      into code (`eval`, handlers) and navigation sinks. A literal
+//!      navigation prefix (`'/redirect?to=' + tainted`) likewise only
+//!      clears navigation sinks. A home-grown `sanitize()` is not
+//!      recognised by name alone. A `message` handler with a strong
+//!      origin guard and early exit (`if (e.origin !== 'https://ok')
+//!      return;`, whitelist `includes`) does not seed `event.data`;
+//!      weak checks (`startsWith`/`includes`/regex on the origin) do.
 //!
 //! 2. **Regex fallback ([`Source::JsRegex`]).** To keep recall on minified or
 //!    unparseable code, every sink *pattern* is still matched textually; a sink
 //!    for which the taint pass traced no source is emitted as a `Low`
 //!    "unverified source" lead (unless it falls inside a traced flow, in which
-//!    case the higher-confidence AST finding already covers it). `WebAssembly.*`
-//!    / `*.wasm` references and `postMessage` receiver origin-check analysis are
-//!    retained here unchanged.
+//!    case the higher-confidence AST finding already covers it, or a
+//!    recognised sanitizer wraps it). `WebAssembly.*` / `*.wasm` references
+//!    and `postMessage` receiver origin-check analysis (strong/weak/none,
+//!    recognised structurally in the handler body) are retained here.
 //!
 //! # Limitations (deliberately conservative — these are leads, not proofs)
 //!
@@ -38,18 +62,28 @@
 //! value/function imports (including `ns.name` of namespace imports and
 //! `export {..} from` / `export * from` re-exports) across already collected files,
 //! with bounded work and static candidates only. Export summaries require
-//! straight-line initialization; module control flow is not modeled. Function
-//! summaries require short, synchronous, straight-line declaration bodies; within
-//! one file they also carry a tainted argument or return value through calls to
-//! top-level `function` declarations. There is **no** other cross-function
-//! propagation (closures, methods and nested declarations are not summarized) and
-//! **no** aliasing analysis beyond simple
-//! `x = <tainted>` assignments (no object-field, array-element, or destructuring
-//! tracking). A tainted value's property access / method call is conservatively
-//! assumed to stay tainted (`location.hash.slice(1)` is still tainted). Scope
-//! lookup is lexical but generous: an inner closure can see an outer scope's
-//! tainted variables. `DOMPurify.sanitize` is recognized for HTML sinks;
-//! custom/framework sanitizers remain unmodelled, so a flow is a candidate.
+//! straight-line initialization; module control flow is not modeled. The
+//! TECH-4 callable registry summarizes bounded bodies of function
+//! declarations, assigned arrows/function expressions, object-literal
+//! and class methods/constructors, member assignments and aliases —
+//! param→sink, param→return and source→return — resolving exact
+//! paths, computed dispatch on a known owner (`handlers[type](x)`,
+//! union with degraded confidence) and unique method names on unknown
+//! receivers, within one file and across explicit module imports.
+//! Async summaries materialise on `await`/`.then`; generators, `this.*`
+//! state across methods, captured mutable outer state and unknown
+//! callbacks are not modeled, and an unknown call's result is
+//! conservatively tainted when an argument is. Traced flows carry a
+//! calibrated, explainable confidence score (TECH-11) whose level
+//! preserves the historical High/Medium rule.
+//! The heap model is per-binding and property-name based: aliasing through
+//! function calls, dynamic keys beyond a wildcard, and mutations escaping
+//! a function body are approximated conservatively. Guard analysis is
+//! limited to the `postMessage` origin guard above; other validation
+//! guards (regex/allowlist checks before a sink) are not modeled, so a
+//! guarded flow can still be reported as a candidate. Scope lookup is
+//! lexical but generous: an inner closure can see an outer scope's tainted
+//! variables.
 
 mod ast;
 mod modules;
@@ -62,15 +96,148 @@ use regex::Regex;
 use sinks::{FALLBACK_SINK_PATTERNS, NAVIGATION_SINK_HINT, TAINT_SINK_HINTS, WASM_PATTERNS};
 use sources::{MESSAGE_PATTERNS, TAINT_SOURCE_HINTS};
 use std::collections::BTreeSet;
-use swc_core::common::input::StringInput;
-use swc_core::common::sync::Lrc;
-use swc_core::common::{BytePos, FileName, SourceMap};
-use swc_core::ecma::parser::{EsSyntax, Parser, Syntax};
 use swc_core::ecma::visit::VisitWith;
 use webrev_core::{Confidence, Finding, FindingKind, Provenance, SessionId, Source};
 
-/// How far past a `message` handler to look for an `origin` check.
-const ORIGIN_WINDOW: usize = 240;
+/// Cap on the handler-body window scanned for an `origin` check.
+const ORIGIN_WINDOW: usize = 8192;
+
+/// Strength of a `postMessage` handler's origin check, recognised
+/// structurally rather than by the mere presence of the word `origin`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OriginCheck {
+    /// Exact comparison (`e.origin !== 'https://ok'`) or whitelist
+    /// membership (`ALLOWED.includes(e.origin)`).
+    Strong,
+    /// Substring/prefix/regex check on the origin string
+    /// (`e.origin.startsWith(...)`, `.includes(...)`, `.match(...)`):
+    /// bypassable, e.g. `https://ok.evil.com`.
+    Weak,
+    /// No origin check found.
+    None,
+}
+
+/// Extract the handler body starting near `start`: from the first `{`
+/// to its matching `}` (quote-aware, capped), or a short window for
+/// expression-bodied handlers.
+fn handler_window(body: &str, start: usize) -> &str {
+    let rest = &body[start..];
+    let Some(open) = rest.find('{') else {
+        let mut end = rest.len().min(512);
+        while end > 0 && !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        return &rest[..end];
+    };
+    if open > 512 {
+        // The first brace is too far away to be this handler's body.
+        let mut end = rest.len().min(512);
+        while end > 0 && !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        return &rest[..end];
+    }
+    let bytes = rest.as_bytes();
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut i = open;
+    while i < bytes.len().min(open + ORIGIN_WINDOW) {
+        let c = bytes[i];
+        match quote {
+            Some(q) => {
+                if c == b'\\' {
+                    i += 1;
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                b'\'' | b'"' | b'`' => quote = Some(c),
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &rest[..=i];
+                    }
+                }
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    let mut end = rest.len().min(open + ORIGIN_WINDOW);
+    while end > 0 && !rest.is_char_boundary(end) {
+        end -= 1;
+    }
+    &rest[..end]
+}
+
+/// Classify the origin check inside a handler window. Strong patterns:
+/// `.origin` compared with `===`/`!==`/`==`/`!=` (either side), or
+/// passed to a whitelist `.includes(...)`/`.indexOf(...)`. Weak
+/// patterns: string methods called *on* the origin. Anything else that
+/// merely mentions `origin` is not a check.
+fn classify_origin_check(window: &str) -> OriginCheck {
+    let lower = window.to_ascii_lowercase();
+    let mut weak = false;
+    let mut search_from = 0usize;
+    while let Some(found) = lower[search_from..].find(".origin") {
+        let at = search_from + found;
+        let after = lower[at + ".origin".len()..].trim_start();
+        let before = lower[..at].trim_end();
+        // Weak: regex test against the origin (`/ok/.test(e.origin)`).
+        if before.contains(".test(") {
+            if let Some(call_at) = before.rfind(".test(") {
+                if !before[call_at..].contains(')') {
+                    weak = true;
+                }
+            }
+        }
+        // Weak: method call on the origin string itself.
+        if after.starts_with(".startswith(")
+            || after.starts_with(".includes(")
+            || after.starts_with(".indexof(")
+            || after.starts_with(".match(")
+            || after.starts_with(".search(")
+        {
+            weak = true;
+        }
+        // Strong: exact comparison on either side.
+        if after.starts_with("===")
+            || after.starts_with("!==")
+            || after.starts_with("==")
+            || after.starts_with("!=")
+            || before.ends_with("===")
+            || before.ends_with("!==")
+            || before.ends_with("==")
+            || before.ends_with("!=")
+        {
+            return OriginCheck::Strong;
+        }
+        // Strong: whitelist membership, `ALLOWED.includes(e.origin)` —
+        // the origin is the argument, not the receiver. The text before
+        // `.origin` ends with the receiver expression and `(` plus the
+        // event parameter name.
+        if (before.contains(".includes(") || before.contains(".indexof("))
+            && !before.ends_with(".origin")
+        {
+            // Ensure the includes/indexOf call is the innermost one
+            // before this occurrence (no closing paren since it opened).
+            let call_at = before.rfind(".includes(").max(before.rfind(".indexof("));
+            if let Some(call_at) = call_at {
+                if !before[call_at..].contains(')') {
+                    return OriginCheck::Strong;
+                }
+            }
+        }
+        search_from = at + ".origin".len();
+    }
+    if weak {
+        OriginCheck::Weak
+    } else {
+        OriginCheck::None
+    }
+}
 
 /// DOM-sink taint / postMessage / wasm extractor.
 pub struct DomSinkExtractor {
@@ -161,10 +328,33 @@ fn should_run_taint_ast(
             || navigation_sink_hint.is_match(body))
 }
 
-fn sanitizer_wraps_sink(body: &str, start: usize) -> bool {
+fn sanitizer_wraps_sink(body: &str, start: usize, label: &str) -> bool {
     let (statement_start, statement_end) = statement_bounds(body, start);
     let statement = &body[statement_start..statement_end];
-    statement.contains("DOMPurify.sanitize(") || entity_encoding_chain_wraps_sink(statement)
+    // Full HTML sanitizers suppress the lead for any sink; contextual
+    // HTML encoders only for HTML sinks (an encoded value reaching
+    // `eval` or a navigation sink is still a lead).
+    if statement.contains("DOMPurify.sanitize(")
+        || statement.contains("sanitizeHtml(")
+        || statement.contains("filterXSS(")
+    {
+        return true;
+    }
+    let html_sink = label.contains("innerHTML")
+        || label.contains("outerHTML")
+        || label.contains("srcdoc")
+        || label.contains("setHTMLUnsafe")
+        || label.contains("document.write")
+        || label.contains("insertAdjacentHTML")
+        || label.contains("jQuery")
+        || label.contains("dangerouslySetInnerHTML");
+    html_sink
+        && (entity_encoding_chain_wraps_sink(statement)
+            || statement.contains("encodeURIComponent(")
+            || statement.contains("escapeHtml(")
+            || statement.contains("escapeHTML(")
+            || statement.contains("_.escape(")
+            || statement.contains("he.encode("))
 }
 
 /// The byte range of the statement containing byte offset `pos`: back to the
@@ -241,31 +431,21 @@ fn entity_encoding_chain_wraps_sink(statement: &str) -> bool {
 }
 
 /// Traced `source -> sink` flows and the byte-range spans they cover.
-type TaintResult = (Vec<(String, Confidence)>, Vec<(usize, usize)>);
+/// Traced flows as `(value, confidence, calibrated score)`.
+type TaintResult = (Vec<(String, Confidence, u8)>, Vec<(usize, usize)>);
 
-/// Run the AST taint pass, returning traced flows and their covering spans.
-/// Returns empty (never errors) on parse failure, mirroring the other AST
-/// extractors.
-fn run_taint(body: &str) -> TaintResult {
-    let cm: Lrc<SourceMap> = Lrc::default();
-    let fm = cm.new_source_file(Lrc::new(FileName::Anon), body.to_owned());
-    let len = u32::try_from(fm.src.len()).unwrap_or(u32::MAX);
-    let parser_input = StringInput::new(&fm.src, BytePos(0), BytePos(len));
-    // JSX is enabled so React (`dangerouslySetInnerHTML`) parses.
-    let syntax = Syntax::Es(EsSyntax {
-        jsx: true,
-        ..EsSyntax::default()
-    });
-    let mut parser = Parser::new(syntax, parser_input, None);
-
-    let Some(module) = crate::js_parse::guarded(|| parser.parse_module()) else {
-        return (Vec::new(), Vec::new());
-    };
-
-    modules::analyze_standalone(module)
+/// Run the AST taint pass over the shared parse, returning traced flows
+/// and their covering spans. `None` (unparseable in every grammar) yields
+/// empty, and the regex fallback below still runs.
+fn run_taint(ast: Option<&swc_core::ecma::ast::Module>) -> TaintResult {
+    match ast {
+        Some(module) => modules::analyze_standalone(module),
+        None => (Vec::new(), Vec::new()),
+    }
 }
 
 /// Push a finding iff its value has not been seen, keeping dedup on `value`.
+#[allow(clippy::too_many_arguments)]
 fn push_unique(
     findings: &mut Vec<Finding>,
     seen: &mut BTreeSet<String>,
@@ -273,17 +453,22 @@ fn push_unique(
     url: Option<&str>,
     value: String,
     confidence: Confidence,
+    score: Option<u8>,
     source: Source,
 ) {
     if seen.insert(value.clone()) {
-        findings.push(Finding::new(
+        let finding = Finding::new(
             session,
             FindingKind::Config,
             None,
             value,
             confidence,
             Provenance::new(source, url.map(str::to_owned)),
-        ));
+        );
+        findings.push(match score {
+            Some(score) => finding.with_confidence_score(score),
+            None => finding,
+        });
     }
 }
 
@@ -300,7 +485,52 @@ impl Extractor for DomSinkExtractor {
         input.kind == ContentKind::JavaScript
     }
 
+    fn wants_js_ast(&self) -> bool {
+        true
+    }
+
     fn extract(&self, input: &ExtractInput) -> Vec<Finding> {
+        // Direct call: parse here (the registry path shares one parse).
+        // The prefilter still gates the parse itself on this path, and
+        // its verdict is passed through so it is not scanned twice.
+        let gate = should_run_taint_ast(&input.body, &self.message, &self.navigation_sink_hint);
+        let parsed = if gate {
+            crate::js_parse::parse_js(&input.body, input.url.as_deref())
+        } else {
+            None
+        };
+        self.extract_gated(input, parsed.as_ref().map(|p| &p.module), gate)
+    }
+
+    fn extract_with_js_ast(
+        &self,
+        input: &ExtractInput,
+        ast: Option<&swc_core::ecma::ast::Module>,
+    ) -> Vec<Finding> {
+        let gate = should_run_taint_ast(&input.body, &self.message, &self.navigation_sink_hint);
+        self.extract_gated(input, ast, gate)
+    }
+
+    fn wants_batch(&self) -> bool {
+        true
+    }
+
+    fn retain_batch_input(&self, retained: &mut Vec<ExtractInput>, input: ExtractInput) {
+        Self::retain_module_input(retained, input);
+    }
+
+    fn extract_batch(&self, inputs: &[ExtractInput]) -> Vec<Finding> {
+        Self::extract_modules(inputs)
+    }
+}
+
+impl DomSinkExtractor {
+    fn extract_gated(
+        &self,
+        input: &ExtractInput,
+        ast: Option<&swc_core::ecma::ast::Module>,
+        taint_gate: bool,
+    ) -> Vec<Finding> {
         let body = &input.body;
         let session = input.session_id;
         let url = input.url.as_deref();
@@ -308,13 +538,12 @@ impl Extractor for DomSinkExtractor {
         let mut findings = Vec::new();
 
         // Pass 1: static taint flows (AST).
-        let (traces, traced_spans) =
-            if should_run_taint_ast(body, &self.message, &self.navigation_sink_hint) {
-                run_taint(body)
-            } else {
-                (Vec::new(), Vec::new())
-            };
-        for (value, confidence) in traces {
+        let (traces, traced_spans) = if taint_gate {
+            run_taint(ast)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        for (value, confidence, score) in traces {
             push_unique(
                 &mut findings,
                 &mut seen,
@@ -322,6 +551,7 @@ impl Extractor for DomSinkExtractor {
                 url,
                 value,
                 confidence,
+                Some(score),
                 Source::JsAst,
             );
         }
@@ -337,7 +567,7 @@ impl Extractor for DomSinkExtractor {
                 {
                     continue;
                 }
-                if sanitizer_wraps_sink(body, start) {
+                if sanitizer_wraps_sink(body, start, label) {
                     continue;
                 }
                 push_unique(
@@ -350,6 +580,9 @@ impl Extractor for DomSinkExtractor {
                         snippet(body, start)
                     ),
                     Confidence::Low,
+                    // Unverified source lead (TECH-11 factors:
+                    // unknown tier, partial/ambiguous unknown).
+                    Some(20),
                     Source::JsRegex,
                 );
             }
@@ -365,28 +598,27 @@ impl Extractor for DomSinkExtractor {
                     url,
                     format!("{label}: {}", snippet(body, m.start())),
                     Confidence::Low,
+                    None,
                     Source::JsRegex,
                 );
             }
         }
 
-        // postMessage receivers: a missing origin check in the handler window
-        // is the interesting case, so it is bumped to Medium.
+        // postMessage receivers: a missing or weak origin check in the
+        // handler body is the interesting case, so it is bumped to Medium.
         for regex in &self.message {
             for m in regex.find_iter(body) {
-                let mut end = (m.start() + ORIGIN_WINDOW).min(body.len());
-                // Snap to a char boundary so slicing never panics.
-                while end < body.len() && !body.is_char_boundary(end) {
-                    end += 1;
-                }
-                let has_origin = body[m.start()..end].to_ascii_lowercase().contains("origin");
-                let (label, confidence) = if has_origin {
-                    ("postMessage receiver", Confidence::Low)
-                } else {
-                    (
+                let window = handler_window(body, m.start());
+                let (label, confidence) = match classify_origin_check(window) {
+                    OriginCheck::Strong => ("postMessage receiver", Confidence::Low),
+                    OriginCheck::Weak => (
+                        "postMessage receiver (weak origin check)",
+                        Confidence::Medium,
+                    ),
+                    OriginCheck::None => (
                         "postMessage receiver (no origin check nearby)",
                         Confidence::Medium,
-                    )
+                    ),
                 };
                 push_unique(
                     &mut findings,
@@ -395,6 +627,7 @@ impl Extractor for DomSinkExtractor {
                     url,
                     format!("{label}: {}", snippet(body, m.start())),
                     confidence,
+                    None,
                     Source::JsRegex,
                 );
             }

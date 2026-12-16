@@ -26,7 +26,17 @@ async fn listener(host: &str) -> TcpListener {
 fn scope() -> Scope {
     Scope::new(vec!["127.0.0.1".into()], vec![])
 }
-async fn exchange(proxy: SocketAddr, request: &str) -> Vec<u8> {
+async fn exchange(proxy: &ScopedEgressProxy, request: &str) -> Vec<u8> {
+    exchange_raw(proxy.address(), &authed(proxy, request)).await
+}
+
+/// Insert the proxy credential after the request line.
+fn authed(proxy: &ScopedEgressProxy, request: &str) -> String {
+    let (line, rest) = request.split_once("\r\n").unwrap();
+    format!("{line}\r\n{}\r\n{rest}", proxy.auth_header())
+}
+
+async fn exchange_raw(proxy: SocketAddr, request: &str) -> Vec<u8> {
     let mut client = TcpStream::connect(proxy).await.unwrap();
     client.write_all(request.as_bytes()).await.unwrap();
     let mut response = Vec::new();
@@ -81,7 +91,7 @@ async fn authorized_http_preserves_body_auth_and_host() {
             .unwrap();
     });
     let proxy = ScopedEgressProxy::start(scope(), None).await.unwrap();
-    let response = exchange(proxy.address(), &format!("POST http://{address}/upload?q=1 HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer synthetic-test\r\nContent-Length: 7\r\n\r\npayload")).await;
+    let response = exchange(&proxy, &format!("POST http://{address}/upload?q=1 HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer synthetic-test\r\nContent-Length: 7\r\n\r\npayload")).await;
     assert!(response.ends_with(b"ok"));
     server.await.unwrap();
 }
@@ -97,7 +107,7 @@ async fn refused_http_upgrade_and_connect_never_reach_destination() {
         format!("GET ws://{address}/ HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"),
         format!("CONNECT {address} HTTP/1.1\r\nHost: {address}\r\n\r\n"),
     ] {
-        assert!(exchange(proxy.address(), &request).await.starts_with(b"HTTP/1.1 403"));
+        assert!(exchange(&proxy, &request).await.starts_with(b"HTTP/1.1 403"));
     }
     assert!(timeout(Duration::from_millis(150), target.accept())
         .await
@@ -137,7 +147,10 @@ async fn authorized_upgrade_and_connect_relay_early_bytes_and_later_bytes() {
         } else {
             format!("GET ws://{address}/socket HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nping")
         };
-        client.write_all(request.as_bytes()).await.unwrap();
+        client
+            .write_all(authed(&proxy, &request).as_bytes())
+            .await
+            .unwrap();
         let (head, mut extra) = read_head(&mut client).await.unwrap();
         assert!(head.starts_with(if connect {
             b"HTTP/1.1 200"
@@ -170,7 +183,7 @@ async fn dns_exclusion_refuses_before_destination_connect() {
     .await
     .unwrap();
     assert!(exchange(
-        proxy.address(),
+        &proxy,
         &format!("GET http://localhost:{port}/ HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n")
     )
     .await
@@ -237,7 +250,7 @@ async fn upstream_tunnels_to_pinned_ip_and_preserves_virtual_host() {
         .await
         .unwrap();
     assert!(exchange(
-        proxy.address(),
+        &proxy,
         "GET http://127.0.0.1:12345/vhost HTTP/1.1\r\nHost: 127.0.0.1:12345\r\n\r\n"
     )
     .await
@@ -252,7 +265,13 @@ async fn dropping_proxy_closes_active_tunnel() {
     let proxy = ScopedEgressProxy::start(scope(), None).await.unwrap();
     let mut client = TcpStream::connect(proxy.address()).await.unwrap();
     client
-        .write_all(format!("CONNECT {address} HTTP/1.1\r\nHost: {address}\r\n\r\n").as_bytes())
+        .write_all(
+            authed(
+                &proxy,
+                &format!("CONNECT {address} HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+            )
+            .as_bytes(),
+        )
         .await
         .unwrap();
     let (mut destination, _) = target.accept().await.unwrap();
@@ -294,7 +313,7 @@ async fn ip_spellings_cannot_bypass_address_exclusion() {
         "[::ffff:127.0.0.2]",
         "[::ffff:7f00:2]",
     ] {
-        let response = exchange(proxy.address(), &get(&format!("{host}:{port}"))).await;
+        let response = exchange(&proxy, &get(&format!("{host}:{port}"))).await;
         assert!(
             response.starts_with(b"HTTP/1.1 403") || response.starts_with(b"HTTP/1.1 400"),
             "{host}: {}",
@@ -319,7 +338,7 @@ async fn trailing_dot_and_case_cannot_bypass_hostname_exclusion() {
         "LocalHost.",
         "localhost..",
     ] {
-        let response = exchange(proxy.address(), &get(&format!("{host}:{port}"))).await;
+        let response = exchange(&proxy, &get(&format!("{host}:{port}"))).await;
         assert!(
             !response.is_empty() && !response.starts_with(b"HTTP/1.1 200"),
             "{host}"
@@ -353,7 +372,7 @@ async fn userinfo_and_authority_tricks_are_rejected() {
         format!("GET http://127.0.0.1/ HTTP/1.1\r\nHost: 127.0.0.1@127.0.0.2:{port}\r\n\r\n"),
         format!("CONNECT 127.0.0.1:80@127.0.0.2:{port} HTTP/1.1\r\nHost: 127.0.0.2:{port}\r\n\r\n"),
     ] {
-        let response = exchange(proxy.address(), &request).await;
+        let response = exchange(&proxy, &request).await;
         assert!(response.starts_with(b"HTTP/1.1 400"), "{request}");
     }
     assert!(silent(&target).await);
@@ -392,7 +411,11 @@ async fn ipv6_literal_connect_is_scoped_and_relayed() {
     let mut client = TcpStream::connect(proxy.address()).await.unwrap();
     client
         .write_all(
-            format!("CONNECT [::1]:{port} HTTP/1.1\r\nHost: [::1]:{port}\r\n\r\n").as_bytes(),
+            authed(
+                &proxy,
+                &format!("CONNECT [::1]:{port} HTTP/1.1\r\nHost: [::1]:{port}\r\n\r\n"),
+            )
+            .as_bytes(),
         )
         .await
         .unwrap();
@@ -425,14 +448,14 @@ async fn redirects_are_not_followed_and_next_hop_is_rechecked() {
         location
     });
     let proxy = ScopedEgressProxy::start(scope(), None).await.unwrap();
-    let first = exchange(proxy.address(), &get(&format!("127.0.0.1:{port}"))).await;
+    let first = exchange(&proxy, &get(&format!("127.0.0.1:{port}"))).await;
     assert!(first.starts_with(b"HTTP/1.1 302"));
     let location = server.await.unwrap();
     let authority = location
         .trim_start_matches("http://")
         .trim_end_matches("/secret");
     // The browser re-issues the redirect through the proxy: scope applies again.
-    assert!(exchange(proxy.address(), &get(authority))
+    assert!(exchange(&proxy, &get(authority))
         .await
         .starts_with(b"HTTP/1.1 403"));
     assert!(silent(&forbidden).await);
@@ -457,7 +480,7 @@ async fn upstream_is_never_contacted_for_refused_or_unresolvable_destinations() 
     // `.invalid` is answered locally (RFC 6761), so this never waits on the
     // host resolver and stays well inside `exchange`'s read timeout.
     let started = std::time::Instant::now();
-    let unresolved = exchange(proxy.address(), &get("hidden.invalid:80")).await;
+    let unresolved = exchange(&proxy, &get("hidden.invalid:80")).await;
     assert!(unresolved.starts_with(b"HTTP/1.1 502"));
     assert!(started.elapsed() < Duration::from_secs(1));
     for request in [
@@ -466,7 +489,7 @@ async fn upstream_is_never_contacted_for_refused_or_unresolvable_destinations() 
         "CONNECT 127.0.0.9:443 HTTP/1.1\r\nHost: 127.0.0.9:443\r\n\r\n".to_owned(),
         "CONNECT hidden.invalid:443 HTTP/1.1\r\nHost: hidden.invalid:443\r\n\r\n".to_owned(),
     ] {
-        let response = exchange(proxy.address(), &request).await;
+        let response = exchange(&proxy, &request).await;
         assert!(
             response.starts_with(b"HTTP/1.1 403") || response.starts_with(b"HTTP/1.1 502"),
             "{request}"
@@ -519,7 +542,7 @@ async fn upstream_connect_receives_ip_never_the_hostname() {
     .unwrap();
     // Upstream refusal is surfaced as 502 and the tunnel is not established.
     let response = exchange(
-        proxy.address(),
+        &proxy,
         "CONNECT localhost:8443 HTTP/1.1\r\nHost: localhost:8443\r\n\r\n",
     )
     .await;
@@ -530,4 +553,55 @@ async fn upstream_connect_receives_ip_never_the_hostname() {
         "{connect}"
     );
     assert!(!connect.contains("localhost"));
+}
+
+/// SEC-13: without the per-session token the proxy is not a relay for
+/// other local processes: 407, no destination contact, no scope leak.
+/// The correct token (via `exchange`) is accepted by every other test.
+#[tokio::test]
+async fn unauthenticated_requests_are_refused_before_destination() {
+    let target = listener("127.0.0.1").await;
+    let address = target.local_addr().unwrap();
+    let proxy = ScopedEgressProxy::start(scope(), None).await.unwrap();
+    for request in [
+        format!("GET http://{address}/ HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+        format!(
+            "GET http://{address}/ HTTP/1.1\r\nHost: {address}\r\nProxy-Authorization: Basic d2VicmV2Ondyb25n\r\n\r\n"
+        ),
+        format!("CONNECT {address} HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+    ] {
+        let response = exchange_raw(proxy.address(), &request).await;
+        assert!(
+            response.starts_with(b"HTTP/1.1 407"),
+            "{}",
+            String::from_utf8_lossy(&response)
+        );
+        assert!(String::from_utf8_lossy(&response).contains("Proxy-Authenticate"));
+    }
+    assert!(silent(&target).await, "destination must never be contacted");
+}
+
+/// BUG-13: a dead first address falls back to the next validated one.
+#[tokio::test]
+async fn connect_falls_back_to_next_validated_address() {
+    let target = listener("127.0.0.1").await;
+    let alive = target.local_addr().unwrap();
+    // A port nothing listens on.
+    let dead_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let dead: SocketAddr = format!("127.0.0.1:{dead_port}").parse().unwrap();
+    let (mut stream, early) = super::connect_first(&[dead, alive], None)
+        .await
+        .expect("second address must be tried");
+    assert!(early.is_empty());
+    stream.write_all(b"ping").await.unwrap();
+    let (mut accepted, _) = target.accept().await.unwrap();
+    let mut buf = [0u8; 4];
+    accepted.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"ping");
+    // All addresses dead: the last error surfaces, no panic.
+    assert!(super::connect_first(&[dead], None).await.is_err());
 }

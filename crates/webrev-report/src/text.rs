@@ -37,11 +37,7 @@ impl SessionReport {
                 .copied()
                 .filter(|f| group_for(f) == group)
                 .collect();
-            rows.sort_by(|a, b| {
-                b.severity()
-                    .cmp(&a.severity())
-                    .then(b.confidence.cmp(&a.confidence))
-            });
+            rows.sort_by_cached_key(|f| std::cmp::Reverse((f.severity(), f.confidence)));
             let _ = writeln!(out, "\n{group} ({})", rows.len());
             if rows.is_empty() {
                 out.push_str("  none recorded\n");
@@ -75,13 +71,18 @@ impl SessionReport {
                     let _ = writeln!(out, "    reason: {}", terminal_text(&finding.justification));
                 }
                 if !finding.detectors.is_empty() {
-                    let _ = writeln!(out, "    detectors: {}", finding.detectors.join(", "));
+                    let _ = writeln!(
+                        out,
+                        "    detectors: {}",
+                        terminal_text(&finding.detectors.join(", "))
+                    );
                 }
                 if let Some(coverage) = &finding.coverage {
                     for (check, count) in &coverage.checks {
                         let _ = writeln!(
                             out,
-                            "    {check}: {} selected, {} executed, {} negative, {} not executed, {} not selected, {} HTTP refused, {} scope refused, {} errors, {} inconclusive, {} findings",
+                            "    {}: {} selected, {} executed, {} negative, {} not executed, {} not selected, {} HTTP refused, {} scope refused, {} errors, {} inconclusive, {} findings",
+                            terminal_text(check),
                             count.attempted, count.executed, count.negative, count.not_executed,
                             count.not_selected, count.refused, count.scope_refused, count.errors, count.inconclusive, count.findings
                         );
@@ -193,5 +194,37 @@ mod tests {
             .unwrap();
         assert!(!filtered.contains("React (frontend)"));
         assert!(filtered.contains("XSS 0"));
+    }
+}
+
+#[cfg(test)]
+mod ansi_tests {
+    use super::*;
+    use crate::ReportFormat;
+    use webrev_core::{Confidence, Mission, Provenance, Scope, Source};
+
+    #[test]
+    fn forged_report_controls_are_escaped_in_text_output() {
+        let mission = Mission::new("m\u{1b}[2J", Scope::default(), vec![]);
+        let mut finding = Finding::new(
+            mission.id,
+            FindingKind::Vulnerability,
+            Some("https://x.test/\u{1b}[31m".into()),
+            "value\u{1b}[2J\u{7}",
+            Confidence::High,
+            Provenance::new(Source::Active, Some("loc\u{1b}[2J".into())),
+        );
+        finding.detectors = vec!["det\u{1b}[2J".into()];
+        finding.justification = "why\u{1b}[2J".into();
+        let report = SessionReport::build(mission, vec![finding], vec![]);
+        let text = report
+            .render(RenderOptions {
+                format: ReportFormat::Text,
+                ..RenderOptions::default()
+            })
+            .unwrap();
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(!text.contains('\u{7}'), "{text:?}");
+        assert!(text.contains("\\u{1b}"), "{text}");
     }
 }

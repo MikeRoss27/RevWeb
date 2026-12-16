@@ -154,8 +154,8 @@ async fn run(crawl: Crawl) -> Run {
         Arc::new(InMemoryStorage::new()),
         cancel,
     );
-    let (_, input) = mpsc::channel(1);
-    let (out, mut pipeline) = mpsc::channel(8);
+    let (_, input) = crate::stage::item_channel();
+    let (out, mut pipeline) = crate::stage::item_channel();
     let (events, _) = broadcast::channel(16);
     let start = Instant::now();
     tokio::time::timeout(
@@ -279,4 +279,110 @@ async fn shared_page_body_depth_and_concurrency_budgets_are_identical_under_both
         bodies_by_strategy[0], bodies_by_strategy[1],
         "body budget must not depend on the crawl strategy"
     );
+}
+
+/// PERF-4: one slow URL must not freeze the window. With concurrency 2,
+/// `/slow` (700 ms) and `/fast` launch together; `/fast`'s child must be
+/// requested long before `/slow` answers — under wave fetching the child
+/// could only be discovered after the whole wave (slow included) landed.
+/// Emission stays in launch-sequence order.
+#[tokio::test]
+async fn slow_url_does_not_block_fast_urls() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let origin = format!("http://127.0.0.1:{port}");
+    let (observed, mut requests) = mpsc::unbounded_channel::<(String, Instant)>();
+    let server = tokio::spawn(async move {
+        let mut workers = JoinSet::new();
+        loop {
+            tokio::select! {
+                biased;
+                result = workers.join_next(), if !workers.is_empty() => {
+                    result.unwrap().unwrap();
+                    if workers.is_empty() {
+                        // Keep accepting until the test drops us; the
+                        // crawl ends when the frontier drains.
+                    }
+                }
+                connection = listener.accept() => {
+                    let (mut socket, _) = connection.unwrap();
+                    let observed = observed.clone();
+                    workers.spawn(async move {
+                        let mut request = Vec::new();
+                        while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+                            request.push(socket.read_u8().await.unwrap());
+                        }
+                        let request = std::str::from_utf8(&request).unwrap().to_owned();
+                        let path = request.split_whitespace().nth(1).unwrap().to_owned();
+                        observed.send((path.clone(), Instant::now())).unwrap();
+                        let body = match path.as_str() {
+                            "/" => "<a href='/slow'>s</a><a href='/fast'>f</a>".to_owned(),
+                            "/fast" => "<a href='/child'>c</a>".to_owned(),
+                            _ => String::new(),
+                        };
+                        if path == "/slow" {
+                            tokio::time::sleep(Duration::from_millis(700)).await;
+                        }
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        socket.write_all(response.as_bytes()).await.unwrap();
+                    });
+                }
+            }
+        }
+    });
+
+    let ctx = StageContext::new(
+        Arc::new(Mission::new(
+            "sliding window",
+            Scope::new(vec!["127.0.0.1".into()], vec![]),
+            vec![format!("{origin}/")],
+        )),
+        Arc::new(OpsecConfig {
+            max_pages: 10,
+            max_depth: 2,
+            max_concurrency: 2,
+            delay_min_ms: 0,
+            delay_max_ms: 0,
+            ..OpsecConfig::default()
+        }),
+        Arc::new(ExtractorRegistry::with_defaults()),
+        Arc::new(InMemoryStorage::new()),
+        CancellationToken::new(),
+    );
+    let (_, input) = crate::stage::item_channel();
+    let (out, mut pipeline) = crate::stage::item_channel();
+    let (events, _) = broadcast::channel(16);
+    let start = Instant::now();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        FetchStage::new().run(ctx, input, out, events),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    server.abort();
+
+    let mut seen = Vec::new();
+    while let Ok((path, at)) = requests.try_recv() {
+        seen.push((path, at.duration_since(start)));
+    }
+    let child_at = seen
+        .iter()
+        .find(|(path, _)| path == "/child")
+        .map(|(_, at)| *at)
+        .expect("child requested");
+    assert!(
+        child_at < Duration::from_millis(400),
+        "child of the fast page waited for the slow URL: {seen:?}"
+    );
+    // Budget unchanged: exactly the four resources, no duplicates.
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    let mut emitted = Vec::new();
+    while let Ok(PipelineItem::Content { url: Some(url), .. }) = pipeline.try_recv() {
+        emitted.push(url.strip_prefix(&origin).unwrap().to_owned());
+    }
+    assert_eq!(emitted, ["/", "/slow", "/fast", "/child"]);
 }

@@ -28,6 +28,12 @@ fn browser_scope_filters_subresources_and_redirects() {
         &scope,
         "https://user@example.com/x"
     ));
+    // WHATWG spellings: backslash authority and numeric-IP loopback.
+    assert!(!browser_request_allowed(
+        &scope,
+        r"https://evil.example\@example.com/x"
+    ));
+    assert!(!browser_request_allowed(&scope, "http://2130706433/x"));
 
     let cidr_excluded = Scope::new(vec!["example.com".into()], vec!["192.0.2.7".into()]);
     assert!(
@@ -593,4 +599,159 @@ async fn diagnostic_websocket_cdp_block_patterns() {
         .iter()
         .any(|request| request == "UPGRADE /ws-out-of-scope");
     println!("CDP candidate ws_out_of_scope_handshake_received={escaped}; this is diagnostic, not a scope guarantee");
+}
+
+#[test]
+fn browser_auth_headers_only_merge_for_the_seeded_origin() {
+    let origins = vec!["https://app.example.com:443".to_owned()];
+    let auth = vec![("Authorization".to_owned(), "Bearer tok".to_owned())];
+    let original = serde_json::json!({"Accept": "text/html", "authorization": "Bearer page"});
+    let merged = auth_continue_headers(&origins, &auth, "https://app.example.com/api", &original)
+        .expect("seeded origin receives auth");
+    assert!(merged
+        .iter()
+        .any(|h| h.name == "Accept" && h.value == "text/html"));
+    assert!(merged
+        .iter()
+        .any(|h| h.name == "Authorization" && h.value == "Bearer tok"));
+    assert!(!merged.iter().any(|h| h.value == "Bearer page"));
+    // Sibling subdomain and downgrade: continue untouched, no credentials.
+    for url in [
+        "https://api.example.com/api",
+        "http://app.example.com/api",
+        "https://app.example.com:8443/api",
+    ] {
+        assert!(
+            auth_continue_headers(&origins, &auth, url, &original).is_none(),
+            "{url}"
+        );
+    }
+}
+
+/// SEC-9: ObserveOnly closes targets it cannot intercept; Explore and
+/// the main target are untouched.
+#[test]
+fn observe_only_closes_uninterceptable_targets() {
+    for target_type in [
+        "page",
+        "tab",
+        "iframe",
+        "worker",
+        "service_worker",
+        "shared_worker",
+        "webview",
+        "auction_worklet",
+    ] {
+        assert!(should_close_target(
+            InteractionPolicy::ObserveOnly,
+            target_type,
+            false
+        ));
+        assert!(!should_close_target(
+            InteractionPolicy::Explore,
+            target_type,
+            false
+        ));
+    }
+    assert!(!should_close_target(
+        InteractionPolicy::ObserveOnly,
+        "page",
+        true
+    ));
+    assert!(!should_close_target(
+        InteractionPolicy::ObserveOnly,
+        "browser",
+        false
+    ));
+}
+
+/// TECH-5/9: canary probes confirm a vulnerable page dynamically
+/// (fragment, postMessage, form-fill and query vectors), a safe page
+/// stays clean, and ObserveOnly gets no active injection without the
+/// explicit opt-in.
+#[tokio::test]
+#[ignore = "requires a local Chromium/Chrome installation"]
+async fn dom_invader_confirms_vulnerable_page_not_safe_one() {
+    let fixture = LocalBrowserFixture::start();
+    let scope = Scope::new(vec!["127.0.0.1".into()], vec![]);
+    let pool = BrowserPool::new(1);
+    let run = |path: &'static str, policy: InteractionPolicy, opt_in: Option<bool>| {
+        let profile = BrowserProfile::from_opsec(&OpsecConfig::default())
+            .expect("profile")
+            .with_scope(scope.clone())
+            .with_interaction_policy(policy);
+        let profile = match opt_in {
+            Some(enabled) => profile.with_dom_invader(enabled),
+            None => profile,
+        };
+        let url = format!("{}{path}", fixture.origin);
+        let pool = &pool;
+        async move {
+            run_dynamic_with_report(
+                pool,
+                &profile,
+                &url,
+                Duration::from_secs(2),
+                SessionId::new(),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("dynamic run")
+        }
+    };
+
+    let vuln = run("/domxss-vuln", InteractionPolicy::Explore, None).await;
+    let confirmed: Vec<&str> = vuln
+        .findings
+        .iter()
+        .filter(|f| f.detectors.iter().any(|d| d == "dom-invader-lite"))
+        .map(|f| f.value.as_str())
+        .collect();
+    for vector in ["fragment", "postmessage", "form", "query"] {
+        assert!(
+            confirmed.iter().any(|value| value.contains(vector)),
+            "missing {vector} confirmation: {confirmed:?}"
+        );
+    }
+    assert!(vuln.dom_invader.enabled);
+    assert!(vuln.dom_invader.forms_filled >= 1);
+    assert!(vuln
+        .findings
+        .iter()
+        .filter(|f| f.detectors.iter().any(|d| d == "dom-invader-lite"))
+        .all(
+            |f| f.status == webrev_core::FindingStatus::Confirmed && f.confidence_score == Some(98)
+        ),);
+
+    let safe = run("/domxss-safe", InteractionPolicy::Explore, None).await;
+    assert!(
+        !safe
+            .findings
+            .iter()
+            .any(|f| f.detectors.iter().any(|d| d == "dom-invader-lite")),
+        "safe page must not confirm: {:?}",
+        safe.findings
+    );
+
+    let observed = run("/domxss-vuln", InteractionPolicy::ObserveOnly, None).await;
+    assert!(!observed.dom_invader.enabled);
+    assert!(observed.dom_invader.probes_run.is_empty());
+    assert!(
+        !observed
+            .findings
+            .iter()
+            .any(|f| f.detectors.iter().any(|d| d == "dom-invader-lite")),
+        "ObserveOnly without opt-in must not inject"
+    );
+
+    let opted_in = run("/domxss-vuln", InteractionPolicy::ObserveOnly, Some(true)).await;
+    assert!(opted_in.dom_invader.enabled);
+    assert!(
+        opted_in
+            .findings
+            .iter()
+            .any(|f| f.detectors.iter().any(|d| d == "dom-invader-lite")),
+        "explicit opt-in confirms even in ObserveOnly"
+    );
+    pool.shutdown().await;
 }

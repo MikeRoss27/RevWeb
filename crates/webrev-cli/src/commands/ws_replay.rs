@@ -3,14 +3,16 @@
 //! `webrev_pipeline::active::ws_replay` for the actual probe and its
 //! guardrails (scope, destructive-content refusal, frame budget).
 
-use super::bola::{capture_account, read_auth, read_report};
+use super::bola::{authorize_report_scope, capture_account, read_auth, read_report};
 use crate::cli::WsReplayArgs;
-use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 use webrev_core::{ActiveLimits, AuthConfig, EgressPolicy, OpsecConfig};
 use webrev_pipeline::{run_ws_replay_scan, ws_frame_candidates, WsMutation};
 use webrev_report::SessionReport;
 
+// One sequential driver (authorize -> capture/read -> compare -> write);
+// splitting it would scatter the scope-authorization order.
+#[allow(clippy::too_many_lines)]
 pub async fn run(args: WsReplayArgs) -> anyhow::Result<()> {
     anyhow::ensure!(
         args.mutate_find.is_none() || args.b_auth.is_some() || args.mutate_replace.is_some(),
@@ -18,6 +20,8 @@ pub async fn run(args: WsReplayArgs) -> anyhow::Result<()> {
          against; pass --b-auth for a cross-account signal, or drop --mutate-find for a plain \
          reproducibility replay"
     );
+    let cancel = CancellationToken::new();
+    super::cancel_on_ctrl_c(&cancel);
     let auth_a = read_auth(&args.auth)?;
     let auth_b = args.b_auth.as_deref().map(read_auth).transpose()?;
     anyhow::ensure!(
@@ -36,16 +40,40 @@ pub async fn run(args: WsReplayArgs) -> anyhow::Result<()> {
         egress: EgressPolicy::default(),
         ..OpsecConfig::default()
     };
+    let mut opsec = opsec;
+    if !args.seeds.is_empty() {
+        opsec.auth_origins = webrev_core::auth_origins_from_seeds(&args.seeds);
+    }
     let report = match (&args.report, args.seeds.is_empty()) {
-        (Some(path), true) if args.scope.is_empty() => read_report(path)?,
+        (Some(path), true) => read_report(path)?,
         (None, false) => {
-            capture_account(&args.seeds, &args.scope, &opsec, args.duration_secs).await?
+            capture_account(
+                &args.seeds,
+                &args.scope,
+                &opsec,
+                args.duration_secs,
+                args.explore,
+                &cancel,
+            )
+            .await?
         }
         _ => anyhow::bail!("provide --seed (repeatable, optionally with --scope) or --report"),
     };
+    // Same rule as BOLA: a report does not define its own authorization.
+    let effective_scope = if args.seeds.is_empty() {
+        authorize_report_scope(
+            &[&report.mission.scope],
+            &args.scope,
+            args.trust_report_scope,
+        )?
+    } else {
+        report.mission.scope.clone()
+    };
     let candidates: Vec<_> = ws_frame_candidates(&report.findings)
         .into_iter()
-        .filter(|c| report.mission.scope.allows(&c.socket_url))
+        .filter(|c| {
+            effective_scope.allows(&c.socket_url) && report.mission.scope.allows(&c.socket_url)
+        })
         .collect();
     eprintln!(
         "ws-replay: {} captured `Sent` frame(s) eligible for replay",
@@ -62,28 +90,18 @@ pub async fn run(args: WsReplayArgs) -> anyhow::Result<()> {
         _ => None,
     };
 
-    let cancel = CancellationToken::new();
-    let scan = run_ws_replay_scan(
+    let findings = run_ws_replay_scan(
         &opsec,
-        &report.mission.scope,
+        &effective_scope,
         report.mission.id,
         &auth_a,
         auth_b.as_ref(),
         &candidates,
         mutation.as_ref(),
         cancel.clone(),
-    );
-    tokio::pin!(scan);
-    let findings = tokio::select! {
-        result = &mut scan => result?,
-        signal = tokio::signal::ctrl_c() => {
-            if signal.is_ok() {
-                cancel.cancel();
-                eprintln!("ws-replay interrupted; writing available findings and coverage");
-            }
-            scan.await?
-        }
-    };
+    )
+    .await?;
+    let incomplete = super::no_requests_reason(&findings, "ws-replay");
     let signals = findings
         .iter()
         .filter(|f| f.kind == webrev_core::FindingKind::Idor)
@@ -97,14 +115,19 @@ pub async fn run(args: WsReplayArgs) -> anyhow::Result<()> {
     if args.output == std::path::Path::new("-") {
         super::report::write_stdout(&rendered)?;
     } else {
-        std::fs::write(&args.output, rendered)
-            .with_context(|| format!("writing ws-replay report {}", args.output.display()))?;
+        super::report::write_file(&args.output, &rendered)?;
         eprintln!(
             "ws-replay: {replayed} frame(s) replayed, {signals} cross-account signal(s); report \
              written to {}",
             args.output.display()
         );
         super::warn_if_raw(args.redact);
+    }
+    if cancel.is_cancelled() {
+        return Err(super::Interrupted.into());
+    }
+    if let Some(message) = incomplete {
+        return Err(super::IncompleteScan { message }.into());
     }
     Ok(())
 }
@@ -139,10 +162,11 @@ mod tests {
         let auth_path = directory.path().join("auth.json");
         std::fs::write(&auth_path, r#"{"bearer":"account-a"}"#).unwrap();
         let output = directory.path().join("result.json");
-        Box::pin(run(WsReplayArgs {
+        let error = Box::pin(run(WsReplayArgs {
             report: Some(report_path),
             seeds: Vec::new(),
-            scope: Vec::new(),
+            scope: vec!["example.test".into()],
+            trust_report_scope: false,
             auth: auth_path,
             b_auth: None,
             mutate_find: None,
@@ -151,9 +175,15 @@ mod tests {
             max_requests: 10,
             duration_secs: 0,
             redact: false,
+            explore: false,
         }))
         .await
-        .unwrap();
+        .unwrap_err();
+        // No frame was replayed: coverage report is written, but the
+        // outcome is incomplete (exit 4), not a clean "nothing found".
+        assert!(error
+            .downcast_ref::<crate::commands::IncompleteScan>()
+            .is_some());
         let result: SessionReport =
             serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
         assert_eq!(result.findings.len(), 1);

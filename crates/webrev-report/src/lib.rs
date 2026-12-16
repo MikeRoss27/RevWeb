@@ -1,5 +1,4 @@
 // crates/webrev-report/src/lib.rs
-#![warn(clippy::all, clippy::pedantic)]
 // Justification: the only fallible function documents its error inline, and the
 // type names read clearly through the re-exports.
 #![allow(clippy::missing_errors_doc, clippy::module_name_repetitions)]
@@ -10,15 +9,15 @@
 //! [`Finding`](webrev_core::Finding)s and [`Endpoint`](webrev_core::Endpoint)s,
 //! so this crate depends only on the domain model and `serde`.
 
-pub mod format;
-pub mod graph;
-pub mod json;
-pub mod openapi;
-pub mod redact;
-pub mod summary;
-pub mod text;
+pub(crate) mod format;
+pub(crate) mod graph;
+pub(crate) mod json;
+pub(crate) mod openapi;
+pub(crate) mod redact;
+pub(crate) mod summary;
+pub(crate) mod text;
 
 pub use format::{RenderOptions, ReportFormat, ScopeFilter};
 pub use graph::{GraphNode, RelationGraph};
-pub use json::SessionReport;
+pub use json::{SessionReport, MAX_SUPPORTED_SCHEMA_VERSION, SCHEMA_VERSION};
 pub use summary::Summary;

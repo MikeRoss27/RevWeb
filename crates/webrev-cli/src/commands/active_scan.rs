@@ -4,10 +4,11 @@
 //! from — pair this with `webrev scan --active` to probe everything a
 //! static/dynamic pass already discovered).
 
-use super::{build_mission, write_session_report};
+use super::{
+    build_mission, cancel_on_ctrl_c, no_requests_reason, scan_outcome, write_session_report,
+};
 use crate::cli::ScanArgs;
 use crate::progress::{note, Progress};
-use std::io::Write as _;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use webrev_core::{Endpoint, Finding, Method, Mission, OpsecConfig, Source};
@@ -17,7 +18,7 @@ use webrev_storage::{InMemoryStorage, Storage};
 pub async fn run(args: ScanArgs) -> anyhow::Result<()> {
     let (mission, opsec) = build_mission(&args)?;
     let storage: Arc<dyn Storage> = Arc::new(InMemoryStorage::new());
-    storage.create_session(&mission).await?;
+    storage.create_session(&mission)?;
     note!("mission '{}' — active scan", mission.name);
     note!("active scanning sends abnormal traffic: authorized targets only.");
 
@@ -29,15 +30,19 @@ pub async fn run(args: ScanArgs) -> anyhow::Result<()> {
         .collect();
 
     let cancel = CancellationToken::new();
+    cancel_on_ctrl_c(&cancel);
     let findings = run_pass(&opsec, &mission, &endpoints, cancel.clone()).await?;
+    let incomplete = no_requests_reason(&findings, "active");
 
-    for finding in &findings {
-        storage.insert_finding(finding).await?;
+    let stored = findings.len();
+    for finding in findings {
+        storage.insert_finding(finding)?;
     }
 
-    note!("active findings stored: {}", findings.len());
-    write_session_report(&mission, storage.as_ref(), &args, cancel.is_cancelled()).await?;
-    Ok(())
+    note!("active findings stored: {}", stored);
+    let interrupted = cancel.is_cancelled();
+    let report = write_session_report(&mission, storage.as_ref(), &args, interrupted)?;
+    scan_outcome(&report, args.fail_on, incomplete, interrupted)
 }
 
 pub(super) async fn run_pass(
@@ -48,21 +53,9 @@ pub(super) async fn run_pass(
 ) -> anyhow::Result<Vec<Finding>> {
     let progress = Progress::start("active");
     progress.stage(&format!("probing {} endpoints", endpoints.len()));
-    let scan = run_active_scan(opsec, &mission.scope, mission.id, endpoints, cancel.clone());
-    tokio::pin!(scan);
-    let result = tokio::select! {
-        result = &mut scan => result,
-        signal = tokio::signal::ctrl_c() => {
-            if signal.is_ok() {
-                let _ = writeln!(
-                    crate::progress::stderr_line(),
-                    "active scan interrupted; preserving findings and coverage"
-                );
-                cancel.cancel();
-            }
-            scan.await
-        }
-    };
+    // Ctrl-C is wired by the caller via `cancel_on_ctrl_c`; the scan
+    // itself honours the token cooperatively.
+    let result = run_active_scan(opsec, &mission.scope, mission.id, endpoints, cancel).await;
     progress.finish().await;
     Ok(result?)
 }

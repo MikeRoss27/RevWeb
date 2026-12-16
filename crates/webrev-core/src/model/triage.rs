@@ -5,7 +5,7 @@ impl Finding {
     /// Category from the stable phrases emitted by existing active probes.
     #[must_use]
     pub fn category(&self) -> &str {
-        match self.kind {
+        match &self.kind {
             FindingKind::Idor => "IDOR",
             FindingKind::Secret => "Secret",
             FindingKind::Technology => "Tech",

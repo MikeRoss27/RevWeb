@@ -1,5 +1,8 @@
 # crates/webrev-storage/Cargo.toml
 [package]
+# Internal workspace crate: distributed as binaries via GitHub
+# releases, never published to crates.io (RUST-10).
+publish = false
 name = "webrev-storage"
 version.workspace = true
 edition.workspace = true
@@ -7,10 +10,10 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 webrev-core.workspace = true
-async-trait.workspace = true
 serde.workspace = true
 
-[dev-dependencies]
-tokio = { workspace = true }

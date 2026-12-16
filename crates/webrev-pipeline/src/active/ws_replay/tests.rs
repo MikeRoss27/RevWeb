@@ -2,6 +2,7 @@
 //! each source file under the repository size gate.
 
 use super::*;
+use std::sync::Arc;
 use tokio::net::TcpListener;
 use webrev_core::{EgressPolicy, Provenance as CoreProvenance};
 
@@ -246,6 +247,58 @@ async fn truncated_capture_is_refused_not_replayed() {
 }
 
 #[tokio::test]
+async fn redacted_capture_is_refused_not_replayed() {
+    let scope = Scope::new(vec!["127.0.0.1".into()], vec![]);
+    let candidates = vec![WsFrameCandidate {
+        socket_url: "ws://127.0.0.1:1/ws".into(),
+        direction: WsDirection::Sent,
+        payload: r#"{"op":"ping","token":"[REDACTED]"}"#.into(),
+        truncated: false,
+    }];
+    let findings = run_ws_replay_scan(
+        &local_opsec(),
+        &scope,
+        SessionId::new(),
+        &AuthConfig::default(),
+        None,
+        &candidates,
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let coverage = findings[0].coverage.as_ref().unwrap();
+    assert_eq!(coverage.requests, 0);
+    assert_eq!(coverage.checks["ws_replay"].refused, 1);
+}
+
+#[tokio::test]
+async fn oversized_capture_is_refused_not_replayed() {
+    let scope = Scope::new(vec!["127.0.0.1".into()], vec![]);
+    let candidates = vec![WsFrameCandidate {
+        socket_url: "ws://127.0.0.1:1/ws".into(),
+        direction: WsDirection::Sent,
+        payload: "x".repeat(super::MAX_WS_REPLAY_PAYLOAD_BYTES + 1),
+        truncated: false,
+    }];
+    let findings = run_ws_replay_scan(
+        &local_opsec(),
+        &scope,
+        SessionId::new(),
+        &AuthConfig::default(),
+        None,
+        &candidates,
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let coverage = findings[0].coverage.as_ref().unwrap();
+    assert_eq!(coverage.requests, 0);
+    assert_eq!(coverage.checks["ws_replay"].refused, 1);
+}
+
+#[tokio::test]
 async fn frame_budget_stops_after_the_limit_and_flags_it() {
     let (url, _server) = echo_server().await;
     let scope = Scope::new(vec!["127.0.0.1".into()], vec![]);
@@ -402,4 +455,124 @@ async fn configured_proxy_is_refused_outright() {
     .await
     .unwrap_err();
     assert!(error.to_string().contains("proxy"));
+}
+
+/// BUG-10: periodic server pings must not re-arm the response window.
+/// Before the fix each frame restarted the 3s sleep, so a pinging server
+/// held the probe open forever.
+#[tokio::test]
+async fn ping_drip_does_not_extend_response_window() {
+    let mut stream = Box::pin(futures::stream::unfold((), |()| async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        Some((
+            Ok::<_, std::io::Error>(Message::Ping(Vec::new().into())),
+            (),
+        ))
+    }));
+    let started = std::time::Instant::now();
+    let responses = collect_responses(
+        &mut stream,
+        Duration::from_millis(120),
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(responses.is_empty());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "window must be an absolute deadline, took {:?}",
+        started.elapsed()
+    );
+}
+
+/// Frames arriving inside the window are still collected (the deadline
+/// bounds the wait, it does not truncate a prompt response).
+#[tokio::test]
+async fn prompt_frames_are_collected_within_window() {
+    let mut stream = futures::stream::iter(vec![
+        Ok::<_, std::io::Error>(Message::Text("one".into())),
+        Ok(Message::Text("two".into())),
+        Ok(Message::Close(None)),
+    ]);
+    let responses = collect_responses(
+        &mut stream,
+        Duration::from_secs(5),
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(responses, ["one", "two"]);
+}
+
+/// BUG-11: the connection budget is shared across accounts. With a budget
+/// of 3 and two accounts, exactly one candidate (2 connections) may run;
+/// the second account must not double the spend to 6.
+#[tokio::test]
+async fn cross_account_budget_counts_both_connections() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&connections);
+    let server = tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                if let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await {
+                    if let Some(Ok(Message::Text(text))) = ws.next().await {
+                        let _ = ws.send(Message::Text(format!("echo:{text}").into())).await;
+                    }
+                    let _ = ws.close(None).await;
+                }
+            });
+        }
+    });
+    let url = format!("ws://127.0.0.1:{port}/ws");
+    let scope = Scope::new(vec!["127.0.0.1".into()], vec![]);
+    let candidates: Vec<_> = (0..3)
+        .map(|i| WsFrameCandidate {
+            socket_url: url.clone(),
+            direction: WsDirection::Sent,
+            payload: format!(r#"{{"op":"get_order","id":"{i}"}}"#),
+            truncated: false,
+        })
+        .collect();
+    let mut opsec = local_opsec();
+    opsec.active.max_requests = 3;
+    let account_a = AuthConfig {
+        bearer: Some("token-a".into()),
+        ..AuthConfig::default()
+    };
+    let account_b = AuthConfig {
+        bearer: Some("token-b".into()),
+        ..AuthConfig::default()
+    };
+    let findings = run_ws_replay_scan(
+        &opsec,
+        &scope,
+        SessionId::new(),
+        &account_a,
+        Some(&account_b),
+        &candidates,
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        2,
+        "budget 3 with two accounts = one candidate = 2 connections"
+    );
+    let coverage = findings
+        .iter()
+        .find(|f| f.kind == FindingKind::ScanCoverage)
+        .unwrap()
+        .coverage
+        .as_ref()
+        .unwrap();
+    assert_eq!(coverage.requests, 2);
+    assert_eq!(coverage.request_limit, 3);
+    assert!(coverage.target_limit_reached);
+    server.abort();
 }

@@ -1,12 +1,17 @@
 //! One scope gate, request budget, cancellation and body bound for every probe.
 use super::client::{apply_headers, build_probe_client};
-use crate::stages::sleep_with_jitter;
+use crate::stages::pacing_delay;
+use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
 };
+use std::time::Instant;
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
-use webrev_core::{ActiveCoverage, AuthConfig, OpsecConfig, ResponseObservation, Result, Scope};
+use webrev_core::{
+    auth_origin_allows, ActiveCoverage, AuthConfig, OpsecConfig, ResponseObservation, Result, Scope,
+};
 
 pub(super) struct ProbeClient<'a> {
     client: reqwest::Client,
@@ -16,6 +21,37 @@ pub(super) struct ProbeClient<'a> {
     coverage: Mutex<ActiveCoverage>,
     last_recorded: Mutex<(usize, usize, usize, usize, usize, usize)>,
     reserved_requests: AtomicUsize,
+    /// Bounds simultaneous wire requests to `opsec.max_concurrency`
+    /// (PERF-5: the active scan used to ignore it and run serially).
+    concurrency: Semaphore,
+    /// Global pacing gate: the next request may not *start* before this
+    /// instant. The opsec delay is a rate limit on request starts across
+    /// the whole scan — parallelism overlaps response latency with the
+    /// pacing interval instead of paying the delay serially per request,
+    /// and never multiplies the configured rate.
+    next_start: Mutex<Instant>,
+    /// Per-check wire counters, attributed via [`CURRENT_CHECK`] so
+    /// parallel checks cannot pollute each other's coverage (the old
+    /// global-delta attribution only worked serially).
+    check_stats: Mutex<BTreeMap<(&'static str, u64), CheckStats>>,
+    next_check_id: AtomicUsize,
+}
+
+#[derive(Default, Clone, Copy)]
+struct CheckStats {
+    inconclusive: usize,
+    sent: usize,
+    responses: usize,
+    refused: usize,
+    errors: usize,
+    oversized: usize,
+    scope_refused: usize,
+}
+
+tokio::task_local! {
+    /// Name of the check currently running on this task, for coverage
+    /// attribution. Set by [`ProbeClient::recorded`].
+    static CURRENT_CHECK: (&'static str, u64);
 }
 
 pub(super) struct ProbeResponse {
@@ -141,6 +177,10 @@ impl<'a> ProbeClient<'a> {
             }),
             last_recorded: Mutex::new((0, 0, 0, 0, 0, 0)),
             reserved_requests: AtomicUsize::new(0),
+            concurrency: Semaphore::new(opsec.max_concurrency.max(1)),
+            next_start: Mutex::new(Instant::now()),
+            check_stats: Mutex::new(BTreeMap::new()),
+            next_check_id: AtomicUsize::new(0),
         })
     }
 
@@ -158,7 +198,55 @@ impl<'a> ProbeClient<'a> {
         self.cancel.is_cancelled() || self.coverage().budget_exhausted
     }
 
-    pub fn record_check(&self, name: &str, findings: usize) {
+    /// Run one check with coverage attribution, then record it. Parallel
+    /// checks each carry their own name in task-local storage, so their
+    /// wire counters stay separate.
+    pub async fn recorded<T>(
+        &self,
+        name: &'static str,
+        check: impl std::future::Future<Output = T>,
+        findings: impl FnOnce(&T) -> usize,
+    ) -> T {
+        let id = self.next_check_id.fetch_add(1, Ordering::SeqCst) as u64;
+        let result = CURRENT_CHECK.scope((name, id), check).await;
+        self.record_check_inner(name, Some(id), findings(&result));
+        result
+    }
+
+    fn bump(&self, update: impl FnOnce(&mut CheckStats)) {
+        let _ = CURRENT_CHECK.try_with(|key| {
+            let mut stats = self.check_stats.lock().expect("check stats lock");
+            update(stats.entry(*key).or_default());
+        });
+    }
+
+    fn current_check_errors(&self) -> Option<usize> {
+        CURRENT_CHECK
+            .try_with(|key| {
+                self.check_stats
+                    .lock()
+                    .expect("check stats lock")
+                    .get(key)
+                    .map_or(0, |stats| stats.errors)
+            })
+            .ok()
+    }
+
+    #[cfg(test)]
+    pub fn record_check(&self, name: &'static str, findings: usize) {
+        self.record_check_inner(name, None, findings);
+    }
+
+    fn record_check_inner(&self, name: &'static str, id: Option<u64>, findings: usize) {
+        // Per-invocation counters when the check ran under `recorded`
+        // (parallel checks with the same name stay separate); the
+        // legacy global delta otherwise.
+        let attributed = id.and_then(|id| {
+            self.check_stats
+                .lock()
+                .expect("check stats lock")
+                .remove(&(name, id))
+        });
         let mut last = self.last_recorded.lock().expect("check counters lock");
         self.update(|c| {
             let now = (
@@ -169,12 +257,28 @@ impl<'a> ProbeClient<'a> {
                 c.oversized_responses,
                 c.out_of_scope,
             );
-            let sent = now.0.saturating_sub(last.0);
-            let responses = now.1.saturating_sub(last.1);
-            let refused = now.2.saturating_sub(last.2);
-            let errors = now.3.saturating_sub(last.3);
-            let oversized = now.4.saturating_sub(last.4);
-            let scope_refused = now.5.saturating_sub(last.5);
+            let (sent, responses, refused, errors, oversized, scope_refused, inconclusive) =
+                if let Some(stats) = attributed {
+                    (
+                        stats.sent,
+                        stats.responses,
+                        stats.refused,
+                        stats.errors,
+                        stats.oversized,
+                        stats.scope_refused,
+                        stats.inconclusive,
+                    )
+                } else {
+                    (
+                        now.0.saturating_sub(last.0),
+                        now.1.saturating_sub(last.1),
+                        now.2.saturating_sub(last.2),
+                        now.3.saturating_sub(last.3),
+                        now.4.saturating_sub(last.4),
+                        now.5.saturating_sub(last.5),
+                        usize::MAX,
+                    )
+                };
             let check = c.checks.entry(name.into()).or_default();
             check.attempted += 1;
             if sent == 0 {
@@ -191,7 +295,7 @@ impl<'a> ProbeClient<'a> {
                 && scope_refused == 0
                 && errors == 0
                 && oversized == 0
-                && check.inconclusive == 0
+                && inconclusive == 0
             {
                 check.negative += 1;
             }
@@ -218,18 +322,39 @@ impl<'a> ProbeClient<'a> {
     }
 
     pub fn inconclusive(&self, name: &str) {
+        let _ = CURRENT_CHECK.try_with(|key| {
+            if key.0 == name {
+                self.check_stats
+                    .lock()
+                    .expect("check stats lock")
+                    .entry(*key)
+                    .or_default()
+                    .inconclusive += 1;
+            }
+        });
         self.update(|c| c.checks.entry(name.into()).or_default().inconclusive += 1);
+    }
+
+    /// Mission credentials for `url`, or `None`: `auth=false` (anonymous
+    /// control) omits every mission header, and even with `auth=true` the
+    /// headers ride only to an exact seeded origin — never to a sibling
+    /// subdomain, another port, or an `https`→`http` downgrade inside scope.
+    fn mission_headers(&self, url: &str, auth: bool) -> Option<Vec<(String, String)>> {
+        (auth && auth_origin_allows(&self.opsec.auth_origins, url))
+            .then(|| self.opsec.auth.effective_headers())
     }
 
     /// No redirects, retries, cookie jar or ambient credentials. `auth=false`
     /// omits every mission header; URL query material is still part of the URL.
     pub async fn get(&self, url: &str, auth: bool, origin: Option<&str>) -> Option<ProbeResponse> {
-        let headers = auth.then(|| self.opsec.auth.effective_headers());
+        let headers = self.mission_headers(url, auth);
         self.with_retry(url, headers.as_deref(), origin, None, None)
             .await
     }
 
-    /// Send a bounded GET under an explicitly supplied account. The same
+    /// Send a bounded GET under an explicitly supplied account (BOLA: the
+    /// account material exists to replay captured requests to their captured
+    /// origins, gated by the explicit scope the CLI authorized). The same
     /// scope, DNS pinning, request budget and redirect policy apply.
     pub async fn get_as(&self, url: &str, account: &AuthConfig) -> Option<ProbeResponse> {
         let headers = account.effective_headers();
@@ -249,7 +374,7 @@ impl<'a> ProbeClient<'a> {
         auth: bool,
         body: &'static str,
     ) -> Option<ProbeResponse> {
-        let headers = auth.then(|| self.opsec.auth.effective_headers());
+        let headers = self.mission_headers(url, auth);
         self.with_retry(url, headers.as_deref(), None, Some(body), None)
             .await
     }
@@ -266,7 +391,7 @@ impl<'a> ProbeClient<'a> {
         body: &'static str,
         accept: &'static str,
     ) -> Option<ProbeResponse> {
-        let headers = auth.then(|| self.opsec.auth.effective_headers());
+        let headers = self.mission_headers(url, auth);
         self.with_retry(url, headers.as_deref(), None, Some(body), Some(accept))
             .await
     }
@@ -279,14 +404,21 @@ impl<'a> ProbeClient<'a> {
         post_body: Option<&'static str>,
         accept: Option<&'static str>,
     ) -> Option<ProbeResponse> {
-        let failures = self.coverage().transport_errors;
+        // Retry only on *this* check's transport failure: under
+        // parallelism another check's error must not trigger our retry.
+        let failures = self
+            .current_check_errors()
+            .unwrap_or_else(|| self.coverage().transport_errors);
         let response = self
             .send_once(url, headers, origin, post_body, accept)
             .await;
+        let failures_now = self
+            .current_check_errors()
+            .unwrap_or_else(|| self.coverage().transport_errors);
         // One explicitly counted retry for a transport failure. This goes
         // through the same budget, delay and cancellation gates; hidden
         // HTTP-client retries remain disabled. Failures stay in coverage.
-        if response.is_none() && self.coverage().transport_errors > failures && !self.stopped() {
+        if response.is_none() && failures_now > failures && !self.stopped() {
             return self
                 .send_once(url, headers, origin, post_body, accept)
                 .await;
@@ -349,6 +481,7 @@ impl<'a> ProbeClient<'a> {
             || !self.scope.allows(url)
         {
             self.update(|c| c.out_of_scope += 1);
+            self.bump(|stats| stats.scope_refused += 1);
             return None;
         }
         if self.stopped() {
@@ -356,6 +489,8 @@ impl<'a> ProbeClient<'a> {
         }
         // Reserve a slot before the delay await. Concurrent endpoint probes
         // must not all pass a check-then-increment budget gate together.
+        // `try_update` is stable only since 1.95; MSRV is 1.89.
+        #[allow(deprecated)]
         let reservation =
             self.reserved_requests
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |reserved| {
@@ -365,13 +500,30 @@ impl<'a> ProbeClient<'a> {
             self.update(|c| c.budget_exhausted = true);
             return None;
         };
+        // Concurrency bound first, then the global pacing gate: at most
+        // `max_concurrency` requests on the wire, starts spaced by the
+        // sampled opsec delay across the whole scan.
+        let _permit = tokio::select! {
+            () = self.cancel.cancelled() => return None,
+            permit = self.concurrency.acquire() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return None,
+            },
+        };
+        let start_at = {
+            let mut next = self.next_start.lock().expect("pacing lock");
+            let start = (*next).max(Instant::now());
+            *next = start + pacing_delay(self.opsec, 0);
+            start
+        };
         tokio::select! {
             () = self.cancel.cancelled() => return None,
-            () = sleep_with_jitter(self.opsec, 0) => {},
+            () = tokio::time::sleep_until(start_at.into()) => {}
         }
         let method: &'static str = if post_body.is_some() { "POST" } else { "GET" };
         let request = self.build_request(url, reservation, headers, origin, post_body, accept)?;
         self.update(|c| c.requests += 1);
+        self.bump(|stats| stats.sent += 1);
         let response = tokio::select! {
             () = self.cancel.cancelled() => return None,
             result = request.send() => result,
@@ -380,6 +532,11 @@ impl<'a> ProbeClient<'a> {
             Ok(response) => response,
             Err(error) => {
                 let out_of_scope = error.to_string().contains("outside the configured scope");
+                if out_of_scope {
+                    self.bump(|stats| stats.scope_refused += 1);
+                } else {
+                    self.bump(|stats| stats.errors += 1);
+                }
                 // reqwest errors embed the full URL; log a redacted one.
                 tracing::debug!(url = %webrev_core::redact_url(url), error = %error.without_url(), "active probe request failed");
                 // The resolver deliberately returns PermissionDenied when all
@@ -393,10 +550,17 @@ impl<'a> ProbeClient<'a> {
                 return None;
             }
         };
+        let refused = matches!(response.status().as_u16(), 401 | 403 | 429);
         self.update(|c| {
             c.responses += 1;
-            if matches!(response.status().as_u16(), 401 | 403 | 429) {
+            if refused {
                 c.refused_responses += 1;
+            }
+        });
+        self.bump(|stats| {
+            stats.responses += 1;
+            if refused {
+                stats.refused += 1;
             }
         });
         let status = response.status();
@@ -424,6 +588,7 @@ impl<'a> ProbeClient<'a> {
                 Ok(Some(chunk)) => {
                     if bytes.len().saturating_add(chunk.len()) > self.opsec.active.max_body_bytes {
                         self.update(|c| c.oversized_responses += 1);
+                        self.bump(|stats| stats.oversized += 1);
                         return None;
                     }
                     bytes.extend_from_slice(&chunk);
@@ -431,6 +596,7 @@ impl<'a> ProbeClient<'a> {
                 Ok(None) => return Some(bytes),
                 Err(_) => {
                     self.update(|c| c.transport_errors += 1);
+                    self.bump(|stats| stats.errors += 1);
                     return None;
                 }
             }
@@ -550,5 +716,110 @@ mod tests {
         assert_eq!(check.negative, 0);
         assert_eq!(check.not_executed, 1);
         assert_eq!(coverage.requests, 0);
+    }
+    #[test]
+    fn mission_auth_only_rides_to_the_seeded_origin() {
+        let opsec = OpsecConfig {
+            auth: AuthConfig {
+                bearer: Some("tok".into()),
+                ..AuthConfig::default()
+            },
+            auth_origins: vec!["https://app.example.com:443".into()],
+            ..OpsecConfig::default()
+        };
+        let scope = Scope::new(vec!["example.com".into()], vec![]);
+        let client = ProbeClient::new(&opsec, &scope, CancellationToken::new()).unwrap();
+        assert!(client
+            .mission_headers("https://app.example.com/api", true)
+            .is_some_and(|h| !h.is_empty()));
+        // Sibling subdomain, downgrade, other port, anonymous control.
+        assert!(client
+            .mission_headers("https://api.example.com/api", true)
+            .is_none());
+        assert!(client
+            .mission_headers("http://app.example.com/api", true)
+            .is_none());
+        assert!(client
+            .mission_headers("https://app.example.com:8443/api", true)
+            .is_none());
+        assert!(client
+            .mission_headers("https://app.example.com/api", false)
+            .is_none());
+    }
+
+    /// PERF-5: concurrent probes respect `max_concurrency` on the wire
+    /// and the opsec delay as a *global* start spacing (not a serial
+    /// per-request sleep, not multiplied away by parallelism).
+    #[tokio::test]
+    async fn concurrency_bounded_and_pacing_is_global() {
+        use std::sync::atomic::AtomicUsize as Counter;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let in_flight = std::sync::Arc::new(Counter::new(0));
+        let peak = std::sync::Arc::new(Counter::new(0));
+        let starts = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let server = {
+            let in_flight = in_flight.clone();
+            let peak = peak.clone();
+            let starts = starts.clone();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let in_flight = in_flight.clone();
+                    let peak = peak.clone();
+                    let starts = starts.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 1024];
+                        let _ = socket.read(&mut buf).await;
+                        let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        starts.lock().unwrap().push(Instant::now());
+                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                        in_flight.fetch_sub(1, Ordering::SeqCst);
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                            .await;
+                    });
+                }
+            })
+        };
+        let opsec = OpsecConfig {
+            max_concurrency: 2,
+            delay_min_ms: 50,
+            delay_max_ms: 50,
+            ..OpsecConfig::default()
+        };
+        let scope = Scope::new(vec!["127.0.0.1".into()], vec![]);
+        let client = ProbeClient::new(&opsec, &scope, CancellationToken::new()).unwrap();
+        let url = format!("http://127.0.0.1:{port}/x");
+        let started = Instant::now();
+        let results =
+            futures::future::join_all((0..6).map(|_| client.get(&url, false, None))).await;
+        let elapsed = started.elapsed();
+        server.abort();
+        assert!(results.iter().all(Option::is_some));
+        assert!(
+            peak.load(Ordering::SeqCst) <= 2,
+            "peak {}",
+            peak.load(Ordering::SeqCst)
+        );
+        assert!(peak.load(Ordering::SeqCst) >= 2, "never overlapped");
+        let mut starts = starts.lock().unwrap().clone();
+        starts.sort();
+        assert_eq!(starts.len(), 6);
+        for pair in starts.windows(2) {
+            assert!(
+                pair[1].duration_since(pair[0]) >= std::time::Duration::from_millis(40),
+                "starts not globally paced: {starts:?}"
+            );
+        }
+        // Serial pacing+latency would be ~6*(50+120)=1020ms.
+        assert!(
+            elapsed < std::time::Duration::from_millis(750),
+            "elapsed {elapsed:?}"
+        );
     }
 }

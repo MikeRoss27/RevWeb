@@ -8,13 +8,9 @@
 
 use crate::traits::{ContentKind, ExtractInput, Extractor};
 use std::collections::BTreeSet;
-use swc_core::common::input::StringInput;
-use swc_core::common::sync::Lrc;
-use swc_core::common::{BytePos, FileName, SourceMap};
 use swc_core::ecma::ast::{
     BinaryOp, CallExpr, Callee, Expr, Lit, MemberExpr, MemberProp, NewExpr, Str,
 };
-use swc_core::ecma::parser::{EsSyntax, Parser, Syntax};
 use swc_core::ecma::visit::{Visit, VisitWith};
 use webrev_core::{Confidence, Endpoint, Finding, FindingKind, Method, Provenance, Source};
 
@@ -287,21 +283,28 @@ impl Extractor for JsAstExtractor {
         input.kind == ContentKind::JavaScript
     }
 
-    fn extract(&self, input: &ExtractInput) -> Vec<Finding> {
-        let cm: Lrc<SourceMap> = Lrc::default();
-        let fm = cm.new_source_file(Lrc::new(FileName::Anon), input.body.clone());
-        let len = u32::try_from(fm.src.len()).unwrap_or(u32::MAX);
-        let parser_input = StringInput::new(&fm.src, BytePos(0), BytePos(len));
-        let mut parser = Parser::new(Syntax::Es(EsSyntax::default()), parser_input, None);
+    fn wants_js_ast(&self) -> bool {
+        true
+    }
 
-        // Unparseable input (e.g. TypeScript or exotic syntax) is not an error
-        // here: the regex extractor is the fallback for such files.
-        let Some(module) = crate::js_parse::guarded(|| parser.parse_module()) else {
+    fn extract(&self, input: &ExtractInput) -> Vec<Finding> {
+        let parsed = crate::js_parse::parse_js(&input.body, input.url.as_deref());
+        self.extract_with_js_ast(input, parsed.as_ref().map(|p| &p.module))
+    }
+
+    fn extract_with_js_ast(
+        &self,
+        input: &ExtractInput,
+        ast: Option<&swc_core::ecma::ast::Module>,
+    ) -> Vec<Finding> {
+        // Unparseable input is not an error here: the regex extractor is
+        // the fallback for such files.
+        let Some(module) = ast else {
             return Vec::new();
         };
 
         let mut visitor = EndpointVisitor {
-            local_routes: aliases::LocalRoutes::collect(&module),
+            local_routes: aliases::LocalRoutes::collect(module),
             ..EndpointVisitor::default()
         };
         module.visit_with(&mut visitor);

@@ -121,7 +121,7 @@ mod tests {
         assert_eq!(
             findings
                 .iter()
-                .map(|finding| finding.kind)
+                .map(|finding| finding.kind.clone())
                 .collect::<Vec<_>>(),
             [FindingKind::Config, FindingKind::Route, FindingKind::Route]
         );

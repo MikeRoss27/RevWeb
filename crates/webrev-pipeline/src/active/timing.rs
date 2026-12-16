@@ -22,7 +22,7 @@ use super::{
     client::vuln_finding, evidence::attach, transport::ProbeClient, urls::mutate_parameter,
 };
 use std::time::{Duration, Instant};
-use webrev_core::{Confidence, EvidenceVerdict, Finding, ResponseObservation, SessionId};
+use webrev_core::{Confidence, EvidenceVerdict, Finding, ResponseObservation, SessionId, Severity};
 
 /// First injected delay, in seconds. Chosen well clear of ordinary network
 /// jitter and comfortably inside the probe client's request timeout.
@@ -158,7 +158,7 @@ pub(super) async fn check_timing_injection(
                     format!(
                         "command injection timing signal: {dialect} delay scales with injected sleep for {point}"
                     ),
-                    Confidence::High,
+                    Confidence::High, Severity::High,
                 ),
                 "timing_injection",
                 Some(&point),

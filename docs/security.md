@@ -19,27 +19,97 @@ out of scope even though they share a parent domain.
 For an explicit engagement boundary, pass every authorized domain with
 repeatable `--scope` options or use `--scope-file scope.json`, for example
 `webrev scan --seed https://app.example.com --scope example.com --scope api.vendor.test`.
-Webrev treats DNS answers for an allowed hostname as routing that authorized
-hostname and pins the first answer set per HTTP client. Redirects still need to
-match the configured hostname scope. A proxy may resolve the destination
-remotely, so its egress policy must enforce the same authorization boundary.
+URLs are canonicalized with the WHATWG parser (the one `reqwest`/Chromium
+use) before any scope decision, so backslash authorities, userinfo confusion
+and decimal/hex/octal IP spellings are judged as the host that will actually
+be connected to; credential-bearing URLs are refused. Scope rules name hosts,
+not ports: authorizing a host authorizes its services, while credentials are
+bound separately to the exact seed origins (below).
+
+Webrev validates DNS answers against scope before connecting and connects
+only to a validated address (the IP checked is the IP connected to).
+Validated answers are cached per host for 60 seconds, then re-resolved and
+re-validated before reuse; lookups are time-bounded (10 s) and a slow host
+never blocks resolution of another. Out-of-scope answers are refused and
+never cached. A public
+hostname in scope authorizes only its public DNS answers: a loopback, private,
+link-local/cloud-metadata or CGNAT answer is refused (DNS-rebinding guard)
+unless the operator explicitly scoped that address/range or a local/lab name
+(`localhost`, `*.local`, `*.lan`, ...), so lab targets keep working when
+seeded explicitly and split-horizon setups add the private CIDR to `--scope`.
+Redirects are followed hop by hop, each re-checked against scope. The
+environment/system proxy is never inherited; only an explicit `--proxy` is
+used, and a proxy resolves remotely, so its egress policy must enforce the
+same authorization boundary — Webrev cannot inspect that remote resolution.
 Scope files are JSON with `include` and optional `exclude` arrays. Entries may
-be hostname suffixes, exact IP literals, or CIDR networks. Direct HTTP clients
-filter resolved addresses through CIDR entries before connecting. For a domain
-explicitly included by hostname, its DNS answers are treated as routes for that
-authorized hostname unless an excluded IP/CIDR matches. Chromium cannot check a
-hostname's resolved address before it connects; dynamic scans fail closed for
-hostname requests if the scope contains IP/CIDR exclusions. CIDR-only scope
-supports dynamic requests to literal IP URLs, while hostname URLs require a
-hostname entry as well. When a proxy resolves target hostnames remotely, it
-must enforce the same destination IP/CIDR rules; Webrev cannot inspect that
-remote resolution.
+be hostname suffixes, exact IP literals, or CIDR networks. Chromium cannot
+check a hostname's resolved address before it connects; dynamic scans fail
+closed for hostname requests if the scope contains IP/CIDR exclusions, and
+the scoped egress proxy validates the resolved address at connect time.
+CIDR-only scope supports dynamic requests to literal IP URLs, while hostname
+URLs require a hostname entry as well.
 
 Active coverage separates HTTP refusals (for example 401/403/429) from scope
 refusals. A direct DNS lookup whose addresses all fall outside the configured
 IP/CIDR scope is refused before connection and is not retried; it cannot count
 as a negative security test. The aggregate `out_of_scope` count also includes
 targets excluded before detector selection.
+
+## Browser hardening
+
+Chromium runs **sandboxed by default** on hostile content. The sandbox is
+disabled, always with a visible warning, only when running as root
+(Chromium refuses to start sandboxed as root), when the operator sets
+`WEBREV_BROWSER_NO_SANDBOX=1`, or as a one-time retry after a sandboxed
+launch fails (for example a container without user namespaces).
+`WEBREV_BROWSER_NO_SANDBOX=0` forces the sandbox on and disables the retry,
+so a failure is loud instead of silently unsandboxed.
+
+All browser egress goes through a loopback **scoped egress proxy** that
+validates scope and resolved addresses at connect time. The proxy requires
+a random per-session token (`Proxy-Authorization`); other local processes
+cannot use it as a relay, and the token is never logged or placed in
+Chromium's argv. It is handed to Chromium's CDP authentication handler,
+which answers the proxy's challenge; the token is random per browser
+session and only useful against the loopback proxy, but note Chromium
+would also present it if an in-scope origin issued its own Basic-auth
+challenge — treat that as disclosure to the target, not a reusable
+credential. When the proxy is
+configured, WebRTC is pinned to proxied paths (non-proxied UDP disabled, so
+the real IP is not revealed), QUIC is disabled (UDP cannot traverse the
+HTTP proxy), and DNS prefetching is off.
+
+With credentials attached, the dynamic pass is **observation-only by
+default**: no driven scrolling/clicking and non-GET/HEAD/OPTIONS requests
+refused, because a click in an authenticated session can fire a
+state-changing request. `--explore` opts back into driven exploration;
+unauthenticated passes explore by default. Destructive-control refusal in
+Explore mode matches whole tokens from the control's text, `aria-label`,
+`title`, `data-action`/`data-testid`, icon labels and similar attributes,
+in several common languages — still a heuristic, not a guarantee.
+
+Fetch interception is attached to the main page. In observation-only mode,
+popup and worker targets (which cannot be intercepted) are closed on
+creation and counted in the coverage evidence; a request already in flight
+before the close is still bounded to scope by the egress proxy, but its
+method is not policy-checked. In Explore mode popups are left alone: their
+traffic is scope-bounded by the egress proxy only, with no method policy
+and no credential injection.
+
+JavaScript AST analysis bounds estimated nesting depth (256) before
+parsing: a deeply nested file (the classic stack-overflow abort) is
+refused by the AST pass and falls back to the regex extractors instead of
+crashing the scan.
+
+## Exit status and incomplete coverage
+
+CLI scans distinguish a clean result from a scan that never really ran:
+exit 4 means incomplete coverage (a stage failed, nothing could be
+fetched, or a pass errored) with the partial report still written; exit
+130 means Ctrl-C interrupted the scan (partial report written when
+possible). Precedence is 130 > 4 > 3 (`--fail-on`) > 0. The crawl budget
+(`--max-pages`) counts fetch *attempts*, failures included, so a frontier
+of dead URLs cannot crawl without bound.
 
 ## In-memory sessions and visible secrets
 

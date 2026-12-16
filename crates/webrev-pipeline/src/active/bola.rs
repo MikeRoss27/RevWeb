@@ -161,13 +161,7 @@ fn validate_account(account: &AuthConfig) -> Result<()> {
             "BOLA comparison requires two non-empty account profiles".into(),
         ));
     }
-    for (name, value) in account.effective_headers() {
-        reqwest::header::HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| WebrevError::Config("invalid account header name".into()))?;
-        reqwest::header::HeaderValue::from_str(&value)
-            .map_err(|_| WebrevError::Config("invalid account header value".into()))?;
-    }
-    Ok(())
+    account.validate()
 }
 
 /// Compare A→A, B→B, B→A and A→B with GET only. Returns a signal, never a
@@ -205,8 +199,13 @@ pub async fn run_bola_scan(
             client.refuse_destructive();
             continue;
         }
-        let found = check_pair(&client, session, account_a, account_b, candidate).await;
-        client.record_check("cross_account_bola", usize::from(found.is_some()));
+        let found = client
+            .recorded(
+                "cross_account_bola",
+                check_pair(&client, session, account_a, account_b, candidate),
+                |f| usize::from(f.is_some()),
+            )
+            .await;
         findings.extend(found);
     }
     if candidates.len() > max_pairs {

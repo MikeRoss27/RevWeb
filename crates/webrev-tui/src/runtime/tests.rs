@@ -84,7 +84,7 @@ impl Drop for Fixture {
     }
 }
 
-async fn drain_scan(app: &mut App, rx: &mut mpsc::UnboundedReceiver<UiEvent>) -> bool {
+async fn drain_scan(app: &mut App, rx: &mut tokio::sync::mpsc::Receiver<UiEvent>) -> bool {
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut graph_ready = false;
         loop {
@@ -115,7 +115,7 @@ async fn tui_active_key_surfaces_real_probe_results_after_static_recon() {
         vec![fixture.url.clone()],
     );
     let storage: Arc<dyn Storage> = Arc::new(InMemoryStorage::new());
-    storage.create_session(&mission).await.unwrap();
+    storage.create_session(&mission).unwrap();
     let controller = Controller {
         mission: Arc::new(mission.clone()),
         opsec: Arc::new(OpsecConfig {
@@ -134,9 +134,12 @@ async fn tui_active_key_surfaces_real_probe_results_after_static_recon() {
         cancel: CancellationToken::new(),
         report_path: PathBuf::new(),
         redact_report: true,
+        explore: false,
+        dom_invader: None,
+        duration_secs: 8,
     };
     let mut app = App::new(mission.name, mission.scope);
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::events::ui_channel();
     handle_action(
         crate::events::Action::StartStatic,
         &mut app,

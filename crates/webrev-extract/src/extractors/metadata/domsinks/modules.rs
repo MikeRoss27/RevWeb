@@ -6,8 +6,8 @@
 use super::ast::{live_arms, pat_ident_name};
 use super::taint::{ImportedFunction, TaintVisitor};
 use super::{
-    BytePos, Confidence, ContentKind, DomSinkExtractor, EsSyntax, ExtractInput, FileName, Finding,
-    FindingKind, Lrc, Parser, Provenance, Source, SourceMap, StringInput, Syntax, VisitWith,
+    Confidence, ContentKind, DomSinkExtractor, ExtractInput, Finding, FindingKind, Provenance,
+    Source, VisitWith,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use swc_core::ecma::ast::{
@@ -19,7 +19,7 @@ use url::Url;
 mod functions;
 mod handlers;
 mod links;
-use functions::{function_exports, local_functions};
+use functions::{callable_registry, function_exports};
 
 /// Limits also apply to the pipeline's retained JavaScript inputs.
 pub const MAX_MODULES: usize = 128;
@@ -34,9 +34,9 @@ struct ExportValue {
     function: Option<ImportedFunction>,
 }
 
-struct ParsedModule {
+struct ParsedModule<'a> {
     url: Url,
-    module: Module,
+    module: &'a Module,
 }
 
 type Exports = BTreeMap<(String, String), ExportValue>;
@@ -48,27 +48,16 @@ fn export_name(name: &ModuleExportName) -> String {
     }
 }
 
-fn parse(input: &ExtractInput) -> Option<ParsedModule> {
+/// Parse one retained module with the shared grammar cascade (TECH-6:
+/// a `.ts`/`.tsx` module links like a `.js` one). Returns the owned AST;
+/// callers borrow it through [`ParsedModule`].
+fn parse(input: &ExtractInput) -> Option<(Url, Module)> {
     if input.kind != ContentKind::JavaScript || input.body.len() > MAX_MODULE_BYTES {
         return None;
     }
     let url = Url::parse(input.url.as_deref()?).ok()?;
-    let cm: Lrc<SourceMap> = Lrc::default();
-    let fm = cm.new_source_file(Lrc::new(FileName::Anon), input.body.clone());
-    let len = u32::try_from(fm.src.len()).ok()?;
-    let mut parser = Parser::new(
-        Syntax::Es(EsSyntax {
-            jsx: true,
-            ..EsSyntax::default()
-        }),
-        StringInput::new(&fm.src, BytePos(0), BytePos(len)),
-        None,
-    );
-    let module = crate::js_parse::guarded(|| parser.parse_module())?;
-    if !parser.take_errors().is_empty() {
-        return None;
-    }
-    Some(ParsedModule { url, module })
+    let parsed = crate::js_parse::parse_js(&input.body, input.url.as_deref())?;
+    Some((url, parsed.module))
 }
 
 /// URL resolution follows explicit browser module specifiers; bare package
@@ -107,11 +96,10 @@ fn seed_imports(
                 let members = exports
                     .range((url.clone(), String::new())..)
                     .take_while(|((module, _), _)| *module == url);
-                for ((_, name), value) in members {
-                    let key = format!("{local}.{name}");
-                    seed_value(&mut visitor, &key, value);
-                    imports.insert(key, value.clone());
-                }
+                let members: Vec<(String, ExportValue)> = members
+                    .map(|((_, name), value)| (name.clone(), value.clone()))
+                    .collect();
+                seed_members(&mut visitor, &mut imports, &local, members);
                 continue;
             }
             let (local, exported) = match specifier {
@@ -127,10 +115,20 @@ fn seed_imports(
                 }
                 _ => continue,
             };
-            if let Some(value) = exports.get(&(url.clone(), exported)) {
+            if let Some(value) = exports.get(&(url.clone(), exported.clone())) {
                 seed_value(&mut visitor, &local, value);
-                imports.insert(local, value.clone());
+                imports.insert(local.clone(), value.clone());
             }
+            // Member callables of an imported object/class/default
+            // (TECH-4): `import { handlers }` seeds `handlers.render`
+            // and the `handlers[type]` dispatch union.
+            let prefix = format!("{exported}.");
+            let members: Vec<(String, ExportValue)> = exports
+                .range((url.clone(), prefix.clone())..)
+                .take_while(|((module, name), _)| *module == url && name.starts_with(&prefix))
+                .map(|((_, name), value)| (name[prefix.len()..].to_owned(), value.clone()))
+                .collect();
+            seed_members(&mut visitor, &mut imports, &local, members);
         }
     }
     visitor.module_calls_only = true;
@@ -145,6 +143,50 @@ fn seed_value(visitor: &mut TaintVisitor, key: &str, value: &ExportValue) {
             .insert(key.to_owned(), function.clone());
     } else {
         visitor.insert_var(key.to_owned(), value.origin.clone());
+    }
+}
+
+/// Seed `local.member` callables and derive the dispatch union and
+/// by-name method map for them (TECH-4).
+fn seed_members(
+    visitor: &mut TaintVisitor,
+    imports: &mut BTreeMap<String, ExportValue>,
+    local: &str,
+    members: Vec<(String, ExportValue)>,
+) {
+    let mut functions = Vec::new();
+    for (member, value) in members {
+        let key = format!("{local}.{member}");
+        seed_value(visitor, &key, &value);
+        visitor.registry_keys.insert(key.clone());
+        visitor.registry_keys.insert(local.to_owned());
+        if let Some(function) = &value.function {
+            functions.push(function.clone());
+            if let Some(prop) = member.rsplit('.').next() {
+                match visitor.method_functions.remove(prop) {
+                    Some(existing) => {
+                        if let Some(union) = super::taint::ImportedFunction::union_of(vec![
+                            existing,
+                            function.clone(),
+                        ]) {
+                            visitor.method_functions.insert(prop.to_owned(), union);
+                        }
+                    }
+                    None => {
+                        visitor
+                            .method_functions
+                            .insert(prop.to_owned(), function.clone());
+                    }
+                }
+            }
+        }
+        imports.insert(key, value);
+    }
+    if let Some(union) = super::taint::ImportedFunction::union_of(functions) {
+        visitor
+            .dispatch_functions
+            .entry(local.to_owned())
+            .or_insert(union);
     }
 }
 
@@ -181,6 +223,10 @@ fn exported_locals(module: &Module) -> Vec<(String, String)> {
                         }
                     }
                 }
+                if let Decl::Class(class) = &export.decl {
+                    let name = class.ident.sym.to_string();
+                    bindings.push((name.clone(), name));
+                }
             }
             _ => {}
         }
@@ -213,8 +259,7 @@ fn declare(visitor: &mut TaintVisitor, var: &VarDecl) {
             let origin = decl
                 .init
                 .as_deref()
-                .and_then(|value| visitor.classify(value))
-                .map(|(origin, _)| origin);
+                .and_then(|value| visitor.classify(value));
             visitor.scopes[0].insert(name, origin);
         }
     }
@@ -275,12 +320,16 @@ fn summarize(parsed: &ParsedModule, exports: &Exports) -> BTreeMap<String, Expor
 
 fn summarize_local(parsed: &ParsedModule, exports: &Exports) -> BTreeMap<String, ExportValue> {
     let (mut visitor, imports) = seed_imports(parsed, exports);
-    // Declarations hoist, so same-module helpers are callable from any
-    // initialization statement.
-    for (name, function) in local_functions(parsed, &visitor, &imports) {
-        visitor.scopes[0].entry(name.clone()).or_insert(None);
-        visitor.imported_functions.entry(name).or_insert(function);
-    }
+    // Declarations hoist, so same-module callables are callable from
+    // any initialization statement (TECH-4 registry).
+    let registry = callable_registry(
+        parsed,
+        &visitor.imported_functions.clone(),
+        ["document", "location", "window", "self", "eval", "Function"]
+            .iter()
+            .any(|name| visitor.scopes[0].contains_key(*name)),
+    );
+    registry.seed(&mut visitor);
     let mut default_export = None;
     for item in &parsed.module.body {
         let declaration = match item {
@@ -290,13 +339,11 @@ fn summarize_local(parsed: &ParsedModule, exports: &Exports) -> BTreeMap<String,
                 _ => None,
             },
             ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultExpr(default)) => {
-                default_export = visitor
-                    .classify(&default.expr)
-                    .map(|(origin, _)| ExportValue {
-                        locations: locations(&origin, parsed, &imports),
-                        origin,
-                        function: None,
-                    });
+                default_export = visitor.classify(&default.expr).map(|taint| ExportValue {
+                    locations: locations(&taint.origin, parsed, &imports),
+                    origin: taint.origin,
+                    function: None,
+                });
                 None
             }
             ModuleItem::Stmt(Stmt::Expr(expression)) => {
@@ -332,44 +379,49 @@ fn summarize_local(parsed: &ParsedModule, exports: &Exports) -> BTreeMap<String,
         }
     }
     let mut result = BTreeMap::new();
-    for (exported, local) in exported_locals(&parsed.module) {
-        if let Some(origin) = visitor.lookup(&local) {
+    for (exported, local) in exported_locals(parsed.module) {
+        if let Some(taint) = visitor.lookup(&local) {
             result.insert(
                 exported,
                 ExportValue {
-                    locations: locations(&origin, parsed, &imports),
-                    origin,
+                    locations: locations(&taint.origin, parsed, &imports),
+                    origin: taint.origin,
                     function: None,
                 },
             );
         }
     }
-    let functions = function_exports(parsed, &visitor, &imports);
-    for (name, function) in functions {
-        result.insert(name, function);
-    }
     if let Some(value) = default_export {
         result.insert("default".to_owned(), value);
+    }
+    // Function summaries win over the plain value export of the same
+    // name (an exported arrow/object/class).
+    let functions = function_exports(parsed, &registry, &imports);
+    for (name, function) in functions {
+        result.insert(name, function);
     }
     result
 }
 
-/// Single-file analysis with summaries of the top-level function declarations,
-/// so a tainted argument or return value crosses a call to a local function.
-/// Arrow and function expressions, methods and nested declarations are not
-/// summarized.
-pub(super) fn analyze_standalone(module: Module) -> super::TaintResult {
+/// Single-file analysis with the TECH-4 callable registry, so a
+/// tainted argument or return value crosses calls to local functions,
+/// arrows, object/class methods and dispatch tables.
+pub(super) fn analyze_standalone(module: &Module) -> super::TaintResult {
     let Ok(url) = Url::parse("file:///standalone.js") else {
         return (Vec::new(), Vec::new());
     };
     let parsed = ParsedModule { url, module };
     let mut visitor = TaintVisitor::new();
-    for (name, function) in local_functions(&parsed, &visitor, &BTreeMap::new()) {
-        visitor.scopes[0].entry(name.clone()).or_insert(None);
-        visitor.imported_functions.insert(name, function);
-    }
+    callable_registry(&parsed, &BTreeMap::new(), false).seed(&mut visitor);
+    visitor.prescan_message_handlers(parsed.module);
     parsed.module.visit_with(&mut visitor);
-    (visitor.traces, visitor.traced_spans)
+    let traces = visitor
+        .traces
+        .into_iter()
+        .zip(visitor.trace_scores)
+        .map(|((value, confidence), score)| (value, confidence, score))
+        .collect();
+    (traces, visitor.traced_spans)
 }
 
 impl DomSinkExtractor {
@@ -395,6 +447,7 @@ impl DomSinkExtractor {
     /// Analyze a bounded collection of fetched ES modules. See
     /// [`Self::retain_module_input`] for incremental input collection.
     #[must_use]
+    #[allow(clippy::too_many_lines)] // bounded linking pipeline, sequential by design
     pub fn extract_modules(inputs: &[ExtractInput]) -> Vec<Finding> {
         let Some(session) = inputs.first().map(|input| input.session_id) else {
             return Vec::new();
@@ -425,12 +478,19 @@ impl DomSinkExtractor {
                 *url_counts.entry(url.to_string()).or_insert(0usize) += 1;
             }
         }
-        let parsed: Vec<_> = candidates
+        let owned: Vec<_> = candidates
             .into_iter()
             .filter_map(|input| {
-                let parsed = parse(input)?;
+                let (url, module) = parse(input)?;
                 // Conflicting versions of one URL cannot be linked safely.
-                (url_counts.get(parsed.url.as_str()) == Some(&1)).then_some(parsed)
+                (url_counts.get(url.as_str()) == Some(&1)).then_some((url, module))
+            })
+            .collect();
+        let parsed: Vec<_> = owned
+            .iter()
+            .map(|(url, module)| ParsedModule {
+                url: url.clone(),
+                module,
             })
             .collect();
         let mut exports = Exports::new();
@@ -457,6 +517,12 @@ impl DomSinkExtractor {
             module.module.visit_with(&mut local);
             let local_traces: BTreeSet<_> =
                 local.traces.into_iter().map(|(value, _)| value).collect();
+            let trace_scores: BTreeMap<String, u8> = visitor
+                .traces
+                .iter()
+                .map(|(value, _)| value.clone())
+                .zip(visitor.trace_scores.iter().copied())
+                .collect();
             let mut seen = BTreeSet::new();
             for (value, _) in visitor.traces {
                 if local_traces.contains(&value) || !seen.insert(value.clone()) {
@@ -476,6 +542,11 @@ impl DomSinkExtractor {
                 );
                 finding.status = webrev_core::FindingStatus::Suspicious;
                 finding.detectors.push("dom-sinks-modules".to_owned());
+                // Cross-module linking is indirect evidence: keep the
+                // calibrated score but cap the level at Medium.
+                if let Some(score) = trace_scores.get(&value) {
+                    finding = finding.with_confidence_score((*score).min(74));
+                }
                 "Static source-to-sink candidate linked through explicit ES-module value imports or direct calls to summarized exported functions. Runtime reachability, sanitizer context and exploitability remain unverified.".clone_into(&mut finding.justification);
                 let mut evidence_locations = locations(origin, module, &imports);
                 if let Some(extra) = visitor.linked_trace_locations.get(&value) {
@@ -502,7 +573,7 @@ impl DomSinkExtractor {
     /// precise, deliberately narrow boundaries of this linking.
     fn cross_module_message_handler_findings(
         session: webrev_core::SessionId,
-        parsed: &[ParsedModule],
+        parsed: &[ParsedModule<'_>],
     ) -> Vec<Finding> {
         let mut target_spans: BTreeMap<String, BTreeSet<(usize, usize)>> = BTreeMap::new();
         let mut registrations: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -538,10 +609,8 @@ impl DomSinkExtractor {
             };
             let mut visitor = TaintVisitor::new();
             visitor.handler_spans.clone_from(spans);
-            for (name, function) in local_functions(module, &visitor, &BTreeMap::new()) {
-                visitor.scopes[0].entry(name.clone()).or_insert(None);
-                visitor.imported_functions.insert(name, function);
-            }
+            callable_registry(module, &BTreeMap::new(), false).seed(&mut visitor);
+            visitor.prescan_message_handlers(module.module);
             module.module.visit_with(&mut visitor);
             let registering = registrations
                 .get(module.url.as_str())

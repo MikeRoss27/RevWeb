@@ -1,4 +1,7 @@
 [package]
+# Internal workspace crate: distributed as binaries via GitHub
+# releases, never published to crates.io (RUST-10).
+publish = false
 name = "webrev-passive"
 description = "Inspect local web assets without making network requests"
 version = "0.2.3"
@@ -6,6 +9,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 anyhow.workspace = true

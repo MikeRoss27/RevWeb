@@ -3,7 +3,11 @@
 use serde::Serialize;
 use webrev_core::{Confidence, Finding, FindingKind, Provenance, SessionId, Source};
 
-/// Browser-driven investigation remains the compatibility default.
+/// Browser-driven investigation is the default only for unauthenticated
+/// sessions. With operator credentials attached, clicking around a live
+/// session can fire state-changing requests the destructive-control
+/// heuristic misses, so the default flips to [`Self::ObserveOnly`] and
+/// exploration needs an explicit opt-in (`--explore` on the CLI).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 pub enum InteractionPolicy {
     /// Scroll and click buttons, allowing the application's scoped requests.
@@ -12,6 +16,20 @@ pub enum InteractionPolicy {
     /// Do not scroll/click, and refuse HTTP methods other than GET/HEAD/OPTIONS.
     /// This cannot guarantee no side effects: an application may mutate on GET.
     ObserveOnly,
+}
+
+impl InteractionPolicy {
+    /// The policy a run gets when the operator did not choose one
+    /// explicitly: `Explore` unauthenticated, `ObserveOnly` with
+    /// credentials unless exploration was explicitly opted into.
+    #[must_use]
+    pub fn default_for(authenticated: bool, explore_opt_in: bool) -> Self {
+        if authenticated && !explore_opt_in {
+            Self::ObserveOnly
+        } else {
+            Self::Explore
+        }
+    }
 }
 
 /// Why a browser request was refused before network I/O.
@@ -69,6 +87,52 @@ const DESTRUCTIVE_TOKENS: &[&str] = &[
     "log_out",
     "sign_out",
     "log_off",
+    "trash",
+    // French
+    "supprimer",
+    "effacer",
+    "deconnexion",
+    "deconnecter",
+    "payer",
+    "acheter",
+    "annuler",
+    "reinitialiser",
+    "retirer",
+    "transferer",
+    "resilier",
+    "desinscrire",
+    // Spanish / Portuguese
+    "eliminar",
+    "borrar",
+    "excluir",
+    "apagar",
+    "pagar",
+    "comprar",
+    "cancelar",
+    "retirar",
+    "transferir",
+    "cerrar_sesion",
+    "encerrar_sessao",
+    "sair",
+    // German / Dutch
+    "loschen",
+    "entfernen",
+    "abmelden",
+    "ausloggen",
+    "bezahlen",
+    "betalen",
+    "kaufen",
+    "stornieren",
+    "annuleren",
+    "verwijderen",
+    "uitloggen",
+    "zurucksetzen",
+    // Italian
+    "elimina",
+    "cancella",
+    "rimuovi",
+    "disconnetti",
+    "acquista",
 ];
 
 /// Return the destructive keyword found in `text`, if any. Splits camelCase and
@@ -90,7 +154,9 @@ pub fn destructive_keyword(text: &str) -> Option<&'static str> {
             tokens.push(std::mem::take(&mut current));
         }
         previous_lower = ch.is_lowercase();
-        current.extend(ch.to_lowercase());
+        // Fold diacritics so `déconnexion`/`löschen`/`sesión` match the
+        // unaccented tokens above.
+        current.extend(ch.to_lowercase().map(fold_diacritic));
     }
     if !current.is_empty() {
         tokens.push(current);
@@ -106,6 +172,22 @@ pub fn destructive_keyword(text: &str) -> Option<&'static str> {
     None
 }
 
+/// Map common Latin diacritics to their base letter.
+fn fold_diacritic(ch: char) -> char {
+    match ch {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+        'ç' => 'c',
+        'è' | 'é' | 'ê' | 'ë' => 'e',
+        'ì' | 'í' | 'î' | 'ï' => 'i',
+        'ñ' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'ß' => 's',
+        other => other,
+    }
+}
+
 /// Decide whether a described control may be clicked in `Explore` mode.
 /// `description` is the concatenated label/id/class/name/onclick/href text;
 /// `non_get_form` is true for a submit control inside a non-GET form.
@@ -115,6 +197,23 @@ pub(crate) fn interaction_refusal(description: &str, non_get_form: bool) -> Opti
         return Some(word.to_owned());
     }
     non_get_form.then(|| "non_get_form".to_owned())
+}
+
+/// DOM Invader lite coverage (TECH-5/9): what was probed and what
+/// the sink hooks saw, so a clean result states its own limits.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct DomInvaderCoverage {
+    pub enabled: bool,
+    /// Probe vectors actually run (fragment/query/postmessage/
+    /// storage/form).
+    pub probes_run: Vec<String>,
+    pub sink_hits: usize,
+    pub sink_records_dropped: usize,
+    pub forms_filled: usize,
+    /// Distinct SPA states fingerprinted during exploration.
+    pub states_seen: usize,
+    /// Passes skipped because the SPA state was already seen.
+    pub states_deduped: usize,
 }
 
 /// Dynamic findings and bounded refusal evidence. Policy-refused request intents
@@ -130,6 +229,13 @@ pub struct DynamicRunReport {
     /// submit). At most 256 are retained; `refused_interaction_count` is the total.
     pub refused_interactions: Vec<RefusedInteraction>,
     pub refused_interaction_count: usize,
+    /// Popup/worker targets closed because the policy could not intercept
+    /// them (`ObserveOnly` only; see `dynamic.rs` target guard).
+    pub closed_target_count: usize,
+    /// Capture records dropped by the BUG-9 bounds, per category.
+    pub capture_truncation: crate::dynamic::CaptureTruncation,
+    /// DOM Invader lite coverage (TECH-5/9).
+    pub dom_invader: DomInvaderCoverage,
 }
 
 /// Keep original values for retained intents; omit whole records beyond either
@@ -184,8 +290,11 @@ impl DynamicRunReport {
             "refusal_evidence_truncated": self.refused_request_count > self.refused_requests.len(),
             "refused_interaction_count": self.refused_interaction_count,
             "refused_interactions": self.refused_interactions,
+            "closed_target_count": self.closed_target_count,
+            "capture_truncation": self.capture_truncation,
+            "dom_invader": self.dom_invader,
             "complete": false,
-            "limitation": "Incomplete browser coverage; policy-refused intents are excluded from endpoint findings. Explore never clicks controls that look destructive (delete/logout/pay/...) or submit a non-GET form, and records them as refused interactions; the keyword list is a heuristic. ObserveOnly disables driven clicks/scroll and refuses methods other than GET/HEAD/OPTIONS. Page scripts still execute; GET, WebSocket messages and other browser mechanisms may mutate state. This is not a non-destructivity guarantee."
+            "limitation": "Incomplete browser coverage; policy-refused intents are excluded from endpoint findings. Explore never clicks controls that look destructive (delete/logout/pay/..., multilingual keyword heuristic) or submit a non-GET form, and records them as refused interactions. ObserveOnly disables driven clicks/scroll, refuses methods other than GET/HEAD/OPTIONS on the main page, and closes popup/worker targets it cannot intercept; a request a popup fires before the close lands is still bounded by the scoped egress proxy, but its method is not policy-checked. In Explore, popup/worker targets are not Fetch-intercepted either (scope still applies at the egress proxy; operator auth headers are not injected there). Page scripts still execute; GET, WebSocket messages and other browser mechanisms may mutate state. This is not a non-destructivity guarantee. DOM Invader lite (dom_invader.enabled) wraps sink setters observation-only and injects a per-run canary via fragment/query/postMessage/storage/form-fill probes (never a form submit); it is on by default only in Explore and needs --dom-invader in ObserveOnly. Direct eval and location assignment are not hookable, so a clean canary result does not prove the absence of DOM XSS."
         });
         Finding::new(
             session,
@@ -317,6 +426,51 @@ mod tests {
             "Display",
             "Dropdown menu",
             "Save",
+        ] {
+            assert_eq!(destructive_keyword(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn authenticated_sessions_default_to_observe_only() {
+        assert_eq!(
+            InteractionPolicy::default_for(true, false),
+            InteractionPolicy::ObserveOnly
+        );
+        assert_eq!(
+            InteractionPolicy::default_for(true, true),
+            InteractionPolicy::Explore,
+            "explicit opt-in restores exploration"
+        );
+        assert_eq!(
+            InteractionPolicy::default_for(false, false),
+            InteractionPolicy::Explore,
+            "unauthenticated default is unchanged"
+        );
+    }
+
+    #[test]
+    fn destructive_keywords_cover_other_languages_and_icons() {
+        for text in [
+            "Supprimer le compte",
+            "Se déconnecter",
+            "Payer maintenant",
+            "Eliminar cuenta",
+            "Cerrar sesión",
+            "Konto löschen",
+            "Abmelden",
+            "Verwijderen",
+            "icon-trash",
+            "aria-label: Effacer",
+        ] {
+            assert!(destructive_keyword(text).is_some(), "{text}");
+        }
+        for text in [
+            "Rechercher",
+            "Enregistrer",
+            "Buscar",
+            "Speichern",
+            "Charger plus",
         ] {
             assert_eq!(destructive_keyword(text), None, "{text}");
         }

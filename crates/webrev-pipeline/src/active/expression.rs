@@ -2,7 +2,7 @@
 use super::{
     client::vuln_finding, evidence::attach, transport::ProbeClient, urls::mutate_parameter,
 };
-use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId};
+use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId, Severity};
 
 /// A calculated expression is evidence of evaluation, never a claim that OS
 /// commands executed. No shell, filesystem writes, timing sleeps or callbacks.
@@ -83,7 +83,7 @@ pub(super) async fn check_expressions(
             }
             let point = format!("{parameter} (query position {})", index + 1);
             findings.push(attach(
-                vuln_finding(session, &url, format!("template expression evaluation: {dialect} arithmetic computed twice for {point}"), Confidence::High),
+                vuln_finding(session, &url, format!("template expression evaluation: {dialect} arithmetic computed twice for {point}"), Confidence::High, Severity::High),
                 "template_arithmetic", Some(&point), EvidenceVerdict::EvaluationConfirmed,
                 vec![baseline.observation("baseline", ""), first.observation("arithmetic_1", &expected),
                     second.observation("arithmetic_2", &second_expected), control.observation("payload_free_control", "")],

@@ -9,20 +9,19 @@ use crate::progress::{note, Progress};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use webrev_core::{Confidence, Severity};
-use webrev_pipeline::stages::{FetchStage, StaticExtractStage, StoreStage};
-use webrev_pipeline::{PipelineBuilder, StageContext};
+use webrev_pipeline::StageContext;
 use webrev_report::{RenderOptions, ScopeFilter, SessionReport};
 use webrev_storage::{InMemoryStorage, Storage};
 
 pub async fn run(args: ScanAllArgs) -> anyhow::Result<()> {
     let fail_on = args.scan.fail_on;
-    let report = run_scan(args).await?;
-    super::check_fail_on(&report, fail_on)
+    let (report, incomplete, interrupted) = run_scan(args).await?;
+    super::scan_outcome(&report, fail_on, incomplete, interrupted)
 }
 
 // The one-shot flow reads best as a single top-to-bottom sequence.
 #[allow(clippy::too_many_lines)]
-async fn run_scan(args: ScanAllArgs) -> anyhow::Result<SessionReport> {
+async fn run_scan(args: ScanAllArgs) -> anyhow::Result<(SessionReport, Option<String>, bool)> {
     let ScanAllArgs {
         scan,
         dynamic,
@@ -33,10 +32,12 @@ async fn run_scan(args: ScanAllArgs) -> anyhow::Result<SessionReport> {
 
     let (mission, opsec) = build_mission(&scan)?;
     let storage: Arc<dyn Storage> = Arc::new(InMemoryStorage::new());
-    storage.create_session(&mission).await?;
+    storage.create_session(&mission)?;
     let mission = Arc::new(mission);
     let opsec = Arc::new(opsec);
     let cancel = CancellationToken::new();
+    super::cancel_on_ctrl_c(&cancel);
+    let mut incomplete: Vec<String> = Vec::new();
     note!(
         "mission '{}' — scan (static{}{})",
         mission.name,
@@ -53,58 +54,87 @@ async fn run_scan(args: ScanAllArgs) -> anyhow::Result<SessionReport> {
         Arc::clone(&storage),
         cancel.clone(),
     );
-    let builder = PipelineBuilder::new()
-        .add_stage(Arc::new(FetchStage::new()))
-        .add_stage(Arc::new(StaticExtractStage::new()))
-        .add_stage(Arc::new(StoreStage::new()));
+    let builder = webrev_pipeline::stages::static_pipeline();
     let mut progress = Progress::start("static");
     progress.watch(builder.subscribe());
     let summary = builder.run(ctx, Vec::new()).await;
     progress.finish().await;
-    let summary = summary?;
-    note!(
-        "static:  {} findings stored, {} stage errors",
-        summary.findings_emitted,
-        summary.errors
-    );
+    match summary {
+        Ok(summary) => {
+            note!(
+                "static:  {} findings stored, {} stage errors",
+                summary.findings_emitted,
+                summary.errors
+            );
+            if summary.errors > 0 {
+                incomplete.push(format!(
+                    "static: {} stage error(s): {}",
+                    summary.errors,
+                    summary.error_messages.join("; ")
+                ));
+            }
+        }
+        Err(e) => incomplete.push(format!("static pipeline failed: {e}")),
+    }
     note_extractor_timings(&registry);
 
     // --- optional dynamic pass (same session) -----------------------------
-    if dynamic {
-        let dyn_total = super::dynamic_scan::run_pass_with_policy(
+    if dynamic && !cancel.is_cancelled() {
+        let policy = super::dynamic_scan::interaction_policy(
+            scan.observation_only,
+            scan.explore,
+            !opsec.auth.is_empty(),
+        );
+        match super::dynamic_scan::run_pass_with_policy(
             opsec.as_ref(),
             &mission,
             scan.duration_secs,
-            super::dynamic_scan::interaction_policy(scan.observation_only),
+            policy,
+            super::dynamic_scan::dom_invader_choice(scan.dom_invader, scan.no_dom_invader),
             &cancel,
             storage.as_ref(),
         )
-        .await?;
-        note!("dynamic: {dyn_total} findings stored");
+        .await
+        {
+            Ok(0) => incomplete.push("dynamic pass visited no in-scope seed".to_owned()),
+            Ok(dyn_total) => note!("dynamic: {dyn_total} findings stored"),
+            Err(e) => incomplete.push(format!("dynamic pass failed: {e}")),
+        }
     }
 
     // --- optional active pass (same session, over discovered endpoints) --
-    if active {
+    if active && !cancel.is_cancelled() {
         note!("active scanning sends abnormal traffic: authorized targets only.");
-        let captured = storage.findings_by_session(mission.id).await?;
+        let captured = storage.findings_by_session(mission.id)?;
         let endpoints = webrev_pipeline::active_targets(&mission, &captured);
-        let findings =
-            super::active_scan::run_pass(&opsec, &mission, &endpoints, cancel.clone()).await?;
-        for finding in &findings {
-            storage.insert_finding(finding).await?;
+        match super::active_scan::run_pass(&opsec, &mission, &endpoints, cancel.clone()).await {
+            Ok(findings) => {
+                if let Some(reason) = super::no_requests_reason(&findings, "active") {
+                    incomplete.push(reason);
+                }
+                let stored = findings.len();
+                for finding in findings {
+                    storage.insert_finding(finding)?;
+                }
+                note!("active:  {} findings stored", stored);
+            }
+            Err(e) => incomplete.push(format!("active pass failed: {e}")),
         }
-        note!("active:  {} findings stored", findings.len());
     }
 
     // --- end-of-scan report -----------------------------------------------
-    let findings = storage.findings_by_session(mission.id).await?;
-    let endpoints = storage.endpoints_by_session(mission.id).await?;
+    let findings = storage.findings_by_session(mission.id)?;
+    let endpoints = storage.endpoints_by_session(mission.id)?;
     let report = SessionReport::build((*mission).clone(), findings, endpoints);
     let opts = super::output::ShowOpts::from_args(&scan, cancel.is_cancelled());
     if no_report {
         super::output::show(&report, opts)?;
         note!("done. in-memory session discarded; no report written.");
-        return Ok(report);
+        return Ok((
+            report,
+            (!incomplete.is_empty()).then(|| incomplete.join("; ")),
+            cancel.is_cancelled(),
+        ));
     }
     if scan.report != std::path::Path::new("-") {
         super::output::show(&report, opts)?;
@@ -120,7 +150,11 @@ async fn run_scan(args: ScanAllArgs) -> anyhow::Result<SessionReport> {
     let rendered = report.render(options)?;
     if scan.report == std::path::Path::new("-") {
         super::report::write_stdout(&rendered)?;
-        return Ok(report);
+        return Ok((
+            report,
+            (!incomplete.is_empty()).then(|| incomplete.join("; ")),
+            cancel.is_cancelled(),
+        ));
     }
     super::report::write_file(&scan.report, &rendered)?;
     note!("report written to {}", scan.report.display());
@@ -133,5 +167,9 @@ async fn run_scan(args: ScanAllArgs) -> anyhow::Result<SessionReport> {
     } else {
         note!("done. in-memory session discarded.");
     }
-    Ok(report)
+    Ok((
+        report,
+        (!incomplete.is_empty()).then(|| incomplete.join("; ")),
+        cancel.is_cancelled(),
+    ))
 }

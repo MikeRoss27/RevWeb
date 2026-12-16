@@ -1,6 +1,15 @@
 //! Browser egress boundary: validate URL and DNS before opening any destination.
+//!
+//! The listener is loopback-only, but that alone would let any local
+//! process use it as a scope-checked relay. Each proxy instance therefore
+//! requires a random per-session token (`Proxy-Authorization: Basic …`);
+//! Chromium receives it through CDP `Fetch.authRequired` handling in
+//! `dynamic.rs`, never through argv or logs. Requests without the token
+//! get `407` before any scope decision or destination contact.
+use base64::Engine;
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +26,10 @@ use crate::policy::{RefusalLog, RefusalReason};
 
 const HEADER_LIMIT: usize = 64 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Per-address connect bound inside the handshake budget, so one
+/// blackholed first answer cannot consume the whole budget and
+/// starve later validated addresses.
+const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub(crate) struct ScopedEgressProxy {
@@ -24,7 +37,13 @@ pub(crate) struct ScopedEgressProxy {
     cancel: CancellationToken,
     task: JoinHandle<()>,
     refused: Arc<Mutex<RefusalLog>>,
+    /// Random per-session proxy password (username is [`PROXY_USER`]).
+    token: String,
 }
+
+/// Username half of the egress proxy credential; the password is random
+/// per proxy instance.
+pub(crate) const PROXY_USER: &str = "webrev";
 
 impl ScopedEgressProxy {
     pub async fn start(scope: Scope, upstream: Option<&str>) -> Result<Self> {
@@ -33,18 +52,21 @@ impl ScopedEgressProxy {
         let address = listener.local_addr()?;
         let cancel = CancellationToken::new();
         let refused = Arc::new(Mutex::new(RefusalLog::default()));
+        let token = generate_token();
         let task = tokio::spawn(listen(
             listener,
             scope,
             upstream,
             cancel.clone(),
             Arc::clone(&refused),
+            Arc::new(token.clone()),
         ));
         Ok(Self {
             address,
             cancel,
             task,
             refused,
+            token,
         })
     }
 
@@ -53,7 +75,23 @@ impl ScopedEgressProxy {
         self.address
     }
     pub fn proxy_url(&self) -> String {
+        // No credential in the URL: it would land in Chromium's argv.
         format!("http://{}", self.address)
+    }
+
+    /// `(username, password)` Chromium must present; handed to the CDP
+    /// auth-challenge handler, never logged.
+    pub(crate) fn credentials(&self) -> (&'static str, &str) {
+        (PROXY_USER, &self.token)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn auth_header(&self) -> String {
+        format!(
+            "Proxy-Authorization: Basic {}",
+            base64::engine::general_purpose::STANDARD
+                .encode(format!("{PROXY_USER}:{}", self.token))
+        )
     }
     pub fn take_refusals(&self) -> RefusalLog {
         self.refused
@@ -93,12 +131,61 @@ fn parse_upstream(text: &str) -> Result<Url> {
     Ok(url)
 }
 
+fn generate_token() -> String {
+    use rand::Rng;
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    bytes
+        .iter()
+        .fold(String::with_capacity(64), |mut out, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+/// Constant-time equality for the proxy credential check.
+fn credential_matches(presented: &str, expected: &str) -> bool {
+    let (a, b) = (presented.as_bytes(), expected.as_bytes());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        diff |= usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
+    }
+    diff == 0
+}
+
+/// Whether the request carries exactly the expected `Proxy-Authorization`.
+fn authorized(request: &Request, token: &str) -> bool {
+    let mut presented = request
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "proxy-authorization");
+    let Some((_, value)) = presented.next() else {
+        return false;
+    };
+    if presented.next().is_some() {
+        return false;
+    }
+    let Some(encoded) = value
+        .strip_prefix("Basic ")
+        .or_else(|| value.strip_prefix("basic "))
+    else {
+        return false;
+    };
+    let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(encoded.trim()) else {
+        return false;
+    };
+    let expected = format!("{PROXY_USER}:{token}");
+    credential_matches(&String::from_utf8_lossy(&decoded), &expected)
+}
+
 async fn listen(
     listener: TcpListener,
     scope: Scope,
     upstream: Option<Url>,
     cancel: CancellationToken,
     refused: Arc<Mutex<RefusalLog>>,
+    token: Arc<String>,
 ) {
     let limit = Arc::new(Semaphore::new(64));
     let scope = Arc::new(scope);
@@ -113,9 +200,14 @@ async fn listen(
                 let scope = Arc::clone(&scope);
                 let refused = Arc::clone(&refused);
                 let upstream = upstream.clone();
+                let token = Arc::clone(&token);
                 connections.spawn(async move {
                     let _permit = permit;
-                    let _ = timeout(CONNECTION_TIMEOUT, serve(client, &scope, upstream.as_ref(), &refused)).await;
+                    let _ = timeout(
+                        CONNECTION_TIMEOUT,
+                        serve(client, &scope, upstream.as_ref(), &refused, &token),
+                    )
+                    .await;
                 });
             }
         }
@@ -314,7 +406,10 @@ fn is_invalid_name(name: &str) -> bool {
             .is_some_and(|tail| tail.eq_ignore_ascii_case(".invalid"))
 }
 
-async fn destination(scope: &Scope, url: &Url) -> io::Result<SocketAddr> {
+/// Every resolved address the scope authorizes, in resolver order. The
+/// caller tries each in turn: a dead first answer (stale AAAA, say) must
+/// not fail a destination whose later answers are reachable.
+async fn destinations(scope: &Scope, url: &Url) -> io::Result<Vec<SocketAddr>> {
     let name = host(url)?;
     let port = url.port_or_known_default().ok_or_else(invalid)?;
     // RFC 6761: `.invalid` never resolves. Answer locally instead of asking the
@@ -327,11 +422,20 @@ async fn destination(scope: &Scope, url: &Url) -> io::Result<SocketAddr> {
         ));
     }
     let addresses = lookup_host((name, port)).await?;
-    addresses
-        .into_iter()
-        .map(|address| SocketAddr::new(address.ip().to_canonical(), address.port()))
-        .find(|address| scope.allows_resolved_ip(name, address.ip()))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "destination refused"))
+    let mut allowed: Vec<SocketAddr> = Vec::new();
+    for address in addresses {
+        let address = SocketAddr::new(address.ip().to_canonical(), address.port());
+        if scope.allows_resolved_ip(name, address.ip()) && !allowed.contains(&address) {
+            allowed.push(address);
+        }
+    }
+    if allowed.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "destination refused",
+        ));
+    }
+    Ok(allowed)
 }
 
 async fn connect_upstream(upstream: &Url) -> io::Result<TcpStream> {
@@ -368,36 +472,71 @@ fn request_head(request: &Request) -> String {
     head
 }
 
+/// Connect to one validated address, tunnelling through the upstream
+/// proxy when configured. Returns the stream plus any bytes the upstream
+/// sent ahead of the tunnel payload.
+async fn connect_pinned(
+    pinned: SocketAddr,
+    upstream: Option<&Url>,
+) -> io::Result<(TcpStream, Vec<u8>)> {
+    let Some(proxy) = upstream else {
+        return Ok((TcpStream::connect(pinned).await?, Vec::new()));
+    };
+    let mut remote = connect_upstream(proxy).await?;
+    // Always tunnel to the locally validated IP. Forward-proxy absolute URI
+    // rewriting could replace the original Host and break virtual hosting.
+    remote
+        .write_all(format!("CONNECT {pinned} HTTP/1.1\r\nhost: {pinned}\r\n\r\n").as_bytes())
+        .await?;
+    let (response, extra) = read_head(&mut remote).await?;
+    let status = std::str::from_utf8(&response)
+        .map_err(|_| invalid())?
+        .split_whitespace()
+        .nth(1);
+    if status != Some("200") {
+        return Err(io::Error::other("upstream CONNECT refused"));
+    }
+    Ok((remote, extra))
+}
+
+/// Try each validated address until one connects. Only connection
+/// establishment falls back: once a tunnel/request is committed to the
+/// client, a later failure closes the connection instead of replaying
+/// the request against another address.
+async fn connect_first(
+    addresses: &[SocketAddr],
+    upstream: Option<&Url>,
+) -> io::Result<(TcpStream, Vec<u8>)> {
+    let mut last_error = None;
+    for address in addresses {
+        match timeout(CONNECT_ATTEMPT_TIMEOUT, connect_pinned(*address, upstream)).await {
+            Ok(Ok(pair)) => return Ok(pair),
+            Ok(Err(error)) => last_error = Some(error),
+            Err(_) => {
+                last_error = Some(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "destination connect timed out",
+                ));
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| io::Error::other("no destination address")))
+}
+
 async fn establish(
     client: &mut TcpStream,
     request: &Request,
     scope: &Scope,
     upstream: Option<&Url>,
+    committed: &AtomicBool,
 ) -> io::Result<TcpStream> {
-    let pinned = destination(scope, &request.url).await?;
-    let mut remote = if let Some(proxy) = upstream {
-        connect_upstream(proxy).await?
-    } else {
-        TcpStream::connect(pinned).await?
-    };
-    let mut early_remote = Vec::new();
-    if upstream.is_some() {
-        // Always tunnel to the locally validated IP. Forward-proxy absolute URI
-        // rewriting could replace the original Host and break virtual hosting.
-        remote
-            .write_all(format!("CONNECT {pinned} HTTP/1.1\r\nhost: {pinned}\r\n\r\n").as_bytes())
-            .await?;
-        let (response, extra) = read_head(&mut remote).await?;
-        let status = std::str::from_utf8(&response)
-            .map_err(|_| invalid())?
-            .split_whitespace()
-            .nth(1);
-        if status != Some("200") {
-            return Err(io::Error::other("upstream CONNECT refused"));
-        }
-        early_remote = extra;
-    }
+    let pinned = destinations(scope, &request.url).await?;
+    let (mut remote, early_remote) = connect_first(&pinned, upstream).await?;
     if request.method == "CONNECT" {
+        // From here the client owns a tunnel: mark committed *before* the
+        // write so even a timeout mid-write cannot make `serve` emit an
+        // HTTP error status into the tunnel.
+        committed.store(true, Ordering::SeqCst);
         client
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await?;
@@ -417,6 +556,7 @@ async fn serve(
     scope: &Scope,
     upstream: Option<&Url>,
     refused: &Mutex<RefusalLog>,
+    token: &str,
 ) -> io::Result<()> {
     let request = match timeout(HANDSHAKE_TIMEOUT, read_head(&mut client)).await {
         Ok(Ok((head, extra))) => parse_request(&head, extra),
@@ -430,6 +570,16 @@ async fn serve(
             .await?;
         return Ok(());
     };
+    // Authentication first: an unauthenticated local process learns
+    // nothing about scope and reaches no destination.
+    if !authorized(&request, token) {
+        client
+            .write_all(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"webrev-egress\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await?;
+        return Ok(());
+    }
     if !scope.allows(request.url.as_str()) {
         if let Ok(mut log) = refused.lock() {
             log.record(
@@ -443,13 +593,18 @@ async fn serve(
             .await?;
         return Ok(());
     }
+    let committed = AtomicBool::new(false);
     let remote = timeout(
         HANDSHAKE_TIMEOUT,
-        establish(&mut client, &request, scope, upstream),
+        establish(&mut client, &request, scope, upstream, &committed),
     )
     .await;
     let mut remote = match remote {
         Ok(Ok(remote)) => remote,
+        // The CONNECT tunnel was already established to the client:
+        // writing an HTTP status now would corrupt the tunnel payload.
+        // Close cleanly instead.
+        _ if committed.load(Ordering::SeqCst) => return Ok(()),
         other => {
             let denied =
                 matches!(&other, Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied);

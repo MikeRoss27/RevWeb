@@ -26,6 +26,38 @@ const STYLES: Styles = Styles::styled()
     )
     .placeholder(Style::new().fg_color(Some(Color::Rgb(RgbColor(163, 154, 146)))));
 
+/// Bounded numeric argument parsers. Unbounded values used to reach
+/// `Duration`/`Instant` arithmetic (overflow panic on a huge
+/// `--duration-secs`) or silently produce an empty successful scan
+/// (`--max-pages 0`); out-of-range input is now a clap usage error
+/// (exit 2) naming the accepted range. Bounds are generous operational
+/// ceilings, not tuning advice.
+macro_rules! bounded_parser {
+    ($name:ident, $ty:ty, $min:expr, $max:expr) => {
+        fn $name(value: &str) -> Result<$ty, String> {
+            let parsed: $ty = value
+                .parse()
+                .map_err(|_| format!("{value:?} is not a valid number"))?;
+            if ($min..=$max).contains(&parsed) {
+                Ok(parsed)
+            } else {
+                Err(format!("must be between {} and {}", $min, $max))
+            }
+        }
+    };
+}
+bounded_parser!(parse_delay_ms, u64, 0, 60_000);
+bounded_parser!(parse_duration_secs, u64, 0, 3_600);
+bounded_parser!(parse_max_pages, usize, 1, 100_000);
+bounded_parser!(parse_max_body_bytes, usize, 1, 1_073_741_824);
+// 0 is a legitimate zero budget: coverage evidence records it as exhausted.
+bounded_parser!(parse_max_active_requests, usize, 0, 100_000);
+bounded_parser!(parse_max_depth, usize, 0, 32);
+bounded_parser!(parse_max_concurrency, usize, 1, 256);
+bounded_parser!(parse_limit, usize, 0, 100_000);
+bounded_parser!(parse_bola_max_requests, usize, 4, 100_000);
+bounded_parser!(parse_ws_max_requests, usize, 1, 10_000);
+
 /// Worked examples, shown at the bottom of `webrev --help`.
 const EXAMPLES: &str = "\
 EXAMPLES:
@@ -106,7 +138,7 @@ pub enum ColorArg {
     Never,
 }
 
-impl From<ColorArg> for webrev_tui::color::ColorChoice {
+impl From<ColorArg> for webrev_core::color::ColorChoice {
     fn from(arg: ColorArg) -> Self {
         match arg {
             ColorArg::Auto => Self::Auto,
@@ -144,19 +176,31 @@ EXAMPLES:
   webrev scan --seed https://app.example.com/ --all --progress json 2>progress.jsonl
 
 EXIT STATUS:
-  0 ok   1 runtime error   2 usage error   3 --fail-on threshold reached")]
+  0 ok   1 runtime error   2 usage error   3 --fail-on threshold reached
+  4 incomplete coverage (stage error / nothing fetched; report still written)
+  130 interrupted (Ctrl-C; partial report written when possible)")]
     Scan(ScanAllArgs),
     /// Static analysis: fetch seeds + their scripts and extract endpoints.
     #[command(after_long_help = "\
 EXAMPLES:
   webrev static --seed https://app.example.com/ --max-pages 100
-  webrev static --seed https://app.example.com/ --report - | jq '.findings | length'")]
+  webrev static --seed https://app.example.com/ --report - | jq '.findings | length'
+
+EXIT STATUS:
+  0 ok   1 runtime error   2 usage error   3 --fail-on threshold reached
+  4 incomplete coverage (stage error / nothing fetched; report still written)
+  130 interrupted (Ctrl-C; partial report written)")]
     Static(ScanArgs),
     /// Dynamic analysis: drive headless Chromium and capture live calls.
     #[command(after_long_help = "\
 EXAMPLES:
   webrev dynamic --seed https://app.example.com/ --duration-secs 15
-  webrev dynamic --seed https://app.example.com/ --observation-only")]
+  webrev dynamic --seed https://app.example.com/ --observation-only
+
+EXIT STATUS:
+  0 ok   1 runtime error   2 usage error   3 --fail-on threshold reached
+  4 incomplete coverage (browser pass failed / no seed visited; partial report written)
+  130 interrupted (Ctrl-C; partial report written)")]
     Dynamic(ScanArgs),
     /// Active analysis: lightweight, opt-in vulnerability probing (security
     /// headers, CORS, cookie flags, sensitive-file exposure, open redirect,
@@ -165,7 +209,12 @@ EXAMPLES:
     #[command(after_long_help = "\
 EXAMPLES:
   webrev active --seed https://app.example.com/ --max-active-requests 100
-  webrev scan --seed https://app.example.com/ --active   # probe everything discovered")]
+  webrev scan --seed https://app.example.com/ --active   # probe everything discovered
+
+EXIT STATUS:
+  0 ok   1 runtime error   2 usage error   3 --fail-on threshold reached
+  4 incomplete coverage (no active request sent; report still written)
+  130 interrupted (Ctrl-C; partial report written)")]
     Active(ScanArgs),
     /// Launch the interactive terminal UI.
     #[command(after_long_help = "\
@@ -188,11 +237,21 @@ EXAMPLES:
     /// Compare object access across two captured test accounts.
     #[command(after_long_help = "\
 EXAMPLES:
-  webrev bola --seed https://app.example.com/ --a-auth a.json --b-auth b.json")]
+  webrev bola --seed https://app.example.com/ --a-auth a.json --b-auth b.json
+
+EXIT STATUS:
+  0 ok   1 runtime error   2 usage error
+  4 incomplete coverage (no request sent; report still written)
+  130 interrupted (Ctrl-C; partial report written)")]
     Bola(BolaArgs),
     /// Replay or mutate a captured WebSocket frame (reproducibility check,
     /// or a cross-account IDOR-style comparison with --b-auth). Opens live
     /// connections to the captured socket URL — authorized targets only.
+    #[command(after_long_help = "\
+EXIT STATUS:
+  0 ok   1 runtime error   2 usage error
+  4 incomplete coverage (no frame replayed; report still written)
+  130 interrupted (Ctrl-C; partial report written)")]
     WsReplay(WsReplayArgs),
     /// Print a shell completion script (bash, zsh, fish, elvish, powershell).
     #[command(after_long_help = "\
@@ -281,28 +340,40 @@ pub struct ScanArgs {
         value_name = "NAME=VALUE"
     )]
     pub cookies: Vec<String>,
-    /// Bearer token sent as `Authorization: Bearer <token>`.
+    /// Bearer token sent as `Authorization: Bearer <token>`. Prefer
+    /// `WEBREV_BEARER` or `--auth-file`: argv is visible in `ps`/CI logs.
     #[arg(help_heading = "Network & auth", long, env = "WEBREV_BEARER")]
     pub bearer: Option<String>,
+    /// JSON auth file (`{"headers":[["Name","value"]],"cookies":[["name","value"]],"bearer":"…"}`,
+    /// same shape as the BOLA account files). The safer source for
+    /// credentials: `--header`/`--cookie`/`--bearer` values are visible in
+    /// the process list. Auth is sent only to the exact seed origins.
+    #[arg(
+        help_heading = "Network & auth",
+        long = "auth-file",
+        value_name = "PATH"
+    )]
+    pub auth_file: Option<PathBuf>,
     /// Lower bound of the inter-request delay window, in milliseconds.
-    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 150)]
+    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 150, value_parser = parse_delay_ms)]
     pub delay_min_ms: u64,
     /// Upper bound of the inter-request delay window, in milliseconds.
-    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 600)]
+    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 600, value_parser = parse_delay_ms)]
     pub delay_max_ms: u64,
     /// Maximum resources fetched per crawl (hard budget).
-    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 50)]
+    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 50, value_parser = parse_max_pages)]
     pub max_pages: usize,
     /// Decoded crawl response body limit per page, in bytes. A larger
     /// response is truncated to this many bytes rather than read in full.
     #[arg(
         help_heading = "Budgets & pacing",
         long,
-        default_value_t = 20 * 1024 * 1024
+        default_value_t = 20 * 1024 * 1024,
+        value_parser = parse_max_body_bytes
     )]
     pub max_body_bytes: usize,
     /// Shared active request budget, including controls and failed requests.
-    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 200)]
+    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 200, value_parser = parse_max_active_requests)]
     pub max_active_requests: usize,
     /// Opt-in: let the active timing-injection check actually execute a
     /// sleep-shaped command on the target when a parameter is vulnerable.
@@ -312,10 +383,21 @@ pub struct ScanArgs {
     #[arg(help_heading = "Budgets & pacing", long)]
     pub allow_timing_probes: bool,
     /// Maximum link-following depth from the seeds (0 = seeds only).
-    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 2)]
+    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 2, value_parser = parse_max_depth)]
     pub max_depth: usize,
+    /// Opt in to fetching each seed origin's well-known files
+    /// (/robots.txt, /sitemap.xml, /.well-known/security.txt,
+    /// /manifest.json) inside the normal scope and page budget.
+    /// Off by default: four extra requests per origin.
+    #[arg(help_heading = "Budgets & pacing", long)]
+    pub known_files: bool,
+    /// Maximum JS chunk chain depth: a page's script is level 1, a
+    /// chunk it references level 2, and so on (0 = never follow
+    /// chunks beyond page scripts). The page budget still applies.
+    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 3, value_parser = parse_max_depth)]
+    pub max_asset_depth: usize,
     /// Maximum concurrent in-flight requests during the crawl.
-    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 4)]
+    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 4, value_parser = parse_max_concurrency)]
     pub max_concurrency: usize,
     /// Crawl frontier order. `bfs` (default) is strict first-in-first-out,
     /// unchanged from prior releases. `best-first` is deterministic, not
@@ -329,12 +411,32 @@ pub struct ScanArgs {
     )]
     pub crawler_strategy: CrawlerStrategyArg,
     /// Dynamic dwell time per seed, in seconds.
-    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 8)]
+    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 8, value_parser = parse_duration_secs)]
     pub duration_secs: u64,
     /// Browser observation only: no driven clicks/scroll; refuse non-GET/HEAD/OPTIONS.
     /// Page scripts, GET and WebSockets can still mutate state. For dynamic and scan --dynamic.
-    #[arg(help_heading = "Budgets & pacing", long)]
+    /// This is the default when credentials are attached; see --explore.
+    #[arg(help_heading = "Budgets & pacing", long, conflicts_with = "explore")]
     pub observation_only: bool,
+    /// Opt in to driven browser exploration (scroll/click) in an
+    /// authenticated session. Without it, a dynamic pass with credentials
+    /// attached is observation-only, because clicks can fire
+    /// state-changing requests. Unauthenticated passes explore by default.
+    #[arg(help_heading = "Budgets & pacing", long)]
+    pub explore: bool,
+    /// Opt in to DOM Invader lite (sink hooks + canary probes via
+    /// fragment/query/postMessage/storage/form-fill, never a form
+    /// submit) in an observation-only/authenticated session. It is
+    /// already on by default when exploring unauthenticated.
+    #[arg(
+        help_heading = "Budgets & pacing",
+        long,
+        conflicts_with = "no_dom_invader"
+    )]
+    pub dom_invader: bool,
+    /// Disable DOM Invader lite canary probes entirely.
+    #[arg(help_heading = "Budgets & pacing", long)]
+    pub no_dom_invader: bool,
     /// Report output path (or the TUI's 'r' key). Use '-' for stdout in CLI scans.
     #[arg(help_heading = "Output", long, default_value = "webrev-report.json")]
     pub report: PathBuf,
@@ -344,7 +446,7 @@ pub struct ScanArgs {
     #[arg(help_heading = "Output", long, env = "WEBREV_REPORT_REDACT", action = clap::ArgAction::SetTrue, value_parser = clap::builder::BoolishValueParser::new())]
     pub redact: bool,
     /// Attack-surface rows listed in the scan summary (the report keeps all of them).
-    #[arg(long, help_heading = "Output", default_value_t = crate::commands::SUMMARY_LIMIT, value_name = "N", conflicts_with = "all")]
+    #[arg(long, help_heading = "Output", default_value_t = crate::commands::SUMMARY_LIMIT, value_name = "N", conflicts_with = "all", value_parser = parse_limit)]
     pub limit: usize,
     /// List every attack-surface row in the scan summary.
     #[arg(long, help_heading = "Output")]
@@ -492,9 +594,17 @@ pub struct BolaArgs {
     /// Scan this URL under both accounts before comparing captured requests.
     #[arg(long = "seed", value_name = "URL")]
     pub seeds: Vec<String>,
-    /// In-scope host suffix for browser capture (repeatable; defaults to seed hosts).
+    /// In-scope host suffix (repeatable). With `--seed` it bounds browser
+    /// capture (defaults to seed hosts); with reports it is the explicit
+    /// authorization the report scope is intersected with.
     #[arg(long = "scope", value_name = "HOST")]
     pub scope: Vec<String>,
+    /// Trust the scope recorded inside the input reports instead of passing
+    /// `--scope`. Only for reports you produced yourself: a forged report
+    /// otherwise defines its own scope and could direct account credentials
+    /// at a third party.
+    #[arg(long = "trust-report-scope")]
+    pub trust_report_scope: bool,
     /// JSON AuthConfig for account A (headers, cookies, bearer).
     #[arg(long)]
     pub a_auth: PathBuf,
@@ -505,18 +615,24 @@ pub struct BolaArgs {
     #[arg(long, default_value = "webrev-bola.json")]
     pub output: PathBuf,
     /// Shared request budget for all four-way comparisons.
-    #[arg(long, default_value_t = 60)]
+    #[arg(long, default_value_t = 60, value_parser = parse_bola_max_requests)]
     pub max_requests: usize,
     /// Optional egress proxy.
     #[arg(long)]
     pub proxy: Option<String>,
     /// Browser dwell time per seed and account, in seconds.
-    #[arg(long, default_value_t = 8)]
+    #[arg(long, default_value_t = 8, value_parser = parse_duration_secs)]
     pub duration_secs: u64,
     /// Mask credentials in the result report (raw by default, so the object
     /// ids and evidence of a finding stay usable).
     #[arg(long, env = "WEBREV_REPORT_REDACT", action = clap::ArgAction::SetTrue, value_parser = clap::builder::BoolishValueParser::new())]
     pub redact: bool,
+    /// Opt in to driven browser exploration during the `--seed` capture
+    /// pass. Capture runs authenticated, so it is observation-only by
+    /// default; exploration captures more surface but clicks can fire
+    /// state-changing requests.
+    #[arg(long)]
+    pub explore: bool,
 }
 
 /// Replay or bounded-mutation test of captured WebSocket frames.
@@ -531,9 +647,17 @@ pub struct WsReplayArgs {
     /// Capture this URL's WebSocket traffic with a dynamic pass before replaying.
     #[arg(long = "seed", value_name = "URL")]
     pub seeds: Vec<String>,
-    /// In-scope host suffix for browser capture (repeatable; defaults to seed hosts).
+    /// In-scope host suffix (repeatable). With `--seed` it bounds browser
+    /// capture (defaults to seed hosts); with `--report` it is the explicit
+    /// authorization the report scope is intersected with.
     #[arg(long = "scope", value_name = "HOST")]
     pub scope: Vec<String>,
+    /// Trust the scope recorded inside the input report instead of passing
+    /// `--scope`. Only for reports you produced yourself: a forged report
+    /// otherwise defines its own scope and could direct account credentials
+    /// at a third party.
+    #[arg(long = "trust-report-scope")]
+    pub trust_report_scope: bool,
     /// JSON AuthConfig applied to every replayed connection.
     #[arg(long)]
     pub auth: PathBuf,
@@ -554,14 +678,253 @@ pub struct WsReplayArgs {
     /// Result report path, or '-' for stdout.
     #[arg(long, default_value = "webrev-ws-replay.json")]
     pub output: PathBuf,
-    /// Shared live-connection budget (also capped at `MAX_WS_REPLAY_FRAMES`).
-    #[arg(long, default_value_t = 10)]
+    /// Shared live-connection budget across both accounts (also capped at
+    /// `MAX_WS_REPLAY_FRAMES`).
+    #[arg(long, default_value_t = 10, value_parser = parse_ws_max_requests)]
     pub max_requests: usize,
     /// Browser dwell time for the capture pass, in seconds (only with --seed).
-    #[arg(long, default_value_t = 8)]
+    #[arg(long, default_value_t = 8, value_parser = parse_duration_secs)]
     pub duration_secs: u64,
     /// Mask credentials in the result report (raw by default, so the frame
     /// contents and evidence of a finding stay usable).
     #[arg(long, env = "WEBREV_REPORT_REDACT", action = clap::ArgAction::SetTrue, value_parser = clap::builder::BoolishValueParser::new())]
     pub redact: bool,
+    /// Opt in to driven browser exploration during the `--seed` capture
+    /// pass (observation-only by default when authenticated).
+    #[arg(long)]
+    pub explore: bool,
+}
+
+#[cfg(test)]
+mod bounded_arg_tests {
+    use super::*;
+    use clap::Parser;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(args)
+    }
+
+    #[test]
+    fn out_of_range_numbers_are_usage_errors() {
+        for args in [
+            vec![
+                "webrev",
+                "static",
+                "--seed",
+                "https://x.test/",
+                "--max-pages",
+                "0",
+            ],
+            vec![
+                "webrev",
+                "static",
+                "--seed",
+                "https://x.test/",
+                "--max-pages",
+                "100001",
+            ],
+            vec![
+                "webrev",
+                "dynamic",
+                "--seed",
+                "https://x.test/",
+                "--duration-secs",
+                "18446744073709551615",
+            ],
+            vec![
+                "webrev",
+                "dynamic",
+                "--seed",
+                "https://x.test/",
+                "--duration-secs",
+                "3601",
+            ],
+            vec![
+                "webrev",
+                "static",
+                "--seed",
+                "https://x.test/",
+                "--max-concurrency",
+                "0",
+            ],
+            vec![
+                "webrev",
+                "static",
+                "--seed",
+                "https://x.test/",
+                "--delay-max-ms",
+                "60001",
+            ],
+            vec![
+                "webrev",
+                "static",
+                "--seed",
+                "https://x.test/",
+                "--max-depth",
+                "33",
+            ],
+            vec![
+                "webrev",
+                "bola",
+                "--a-auth",
+                "a.json",
+                "--b-auth",
+                "b.json",
+                "--max-requests",
+                "3",
+            ],
+            vec![
+                "webrev",
+                "ws-replay",
+                "--auth",
+                "a.json",
+                "--max-requests",
+                "0",
+            ],
+        ] {
+            let err = parse(&args).err().expect("must be a usage error");
+            assert_eq!(err.exit_code(), 2, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn boundary_values_are_accepted() {
+        for args in [
+            vec![
+                "webrev",
+                "static",
+                "--seed",
+                "https://x.test/",
+                "--max-pages",
+                "1",
+            ],
+            vec![
+                "webrev",
+                "static",
+                "--seed",
+                "https://x.test/",
+                "--max-pages",
+                "100000",
+                "--max-depth",
+                "0",
+            ],
+            vec![
+                "webrev",
+                "dynamic",
+                "--seed",
+                "https://x.test/",
+                "--duration-secs",
+                "0",
+            ],
+            vec![
+                "webrev",
+                "dynamic",
+                "--seed",
+                "https://x.test/",
+                "--duration-secs",
+                "3600",
+            ],
+            vec![
+                "webrev",
+                "static",
+                "--seed",
+                "https://x.test/",
+                "--delay-min-ms",
+                "0",
+                "--delay-max-ms",
+                "60000",
+            ],
+        ] {
+            assert!(parse(&args).is_ok(), "{args:?}");
+        }
+    }
+
+    /// ARCH-13: paired flags and enum values are usage errors when
+    /// malformed, not runtime surprises mid-scan.
+    #[test]
+    fn paired_and_enum_args_are_validated_at_parse_time() {
+        // --mutate-find without --mutate-replace (and vice versa).
+        for args in [
+            vec![
+                "webrev",
+                "ws-replay",
+                "--auth",
+                "a.json",
+                "--mutate-find",
+                "101",
+            ],
+            vec![
+                "webrev",
+                "ws-replay",
+                "--auth",
+                "a.json",
+                "--mutate-replace",
+                "202",
+            ],
+            vec![
+                "webrev",
+                "scan",
+                "--seed",
+                "https://x.test/",
+                "--fail-on",
+                "banana",
+            ],
+            vec![
+                "webrev",
+                "scan",
+                "--seed",
+                "https://x.test/",
+                "--color",
+                "sometimes",
+            ],
+            vec!["webrev", "static", "--seed", "https://x.test/", "--nope"],
+        ] {
+            let err = parse(&args).err().expect("must be a usage error");
+            assert_eq!(err.exit_code(), 2, "{args:?}");
+        }
+        assert!(parse(&[
+            "webrev",
+            "ws-replay",
+            "--auth",
+            "a.json",
+            "--mutate-find",
+            "101",
+            "--mutate-replace",
+            "202",
+        ])
+        .is_ok());
+        // BOLA request budget lower bound is inclusive.
+        assert!(parse(&[
+            "webrev",
+            "bola",
+            "--a-auth",
+            "a.json",
+            "--b-auth",
+            "b.json",
+            "--max-requests",
+            "4",
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn explore_conflicts_with_observation_only() {
+        assert!(parse(&[
+            "webrev",
+            "dynamic",
+            "--seed",
+            "https://x.test/",
+            "--explore",
+            "--observation-only",
+        ])
+        .is_err());
+        assert!(parse(&[
+            "webrev",
+            "dynamic",
+            "--seed",
+            "https://x.test/",
+            "--explore"
+        ])
+        .is_ok());
+    }
 }

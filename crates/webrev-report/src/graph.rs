@@ -6,7 +6,7 @@
 //! Sharing a script alone does not prove that every endpoint uses every key.
 
 use crate::{format::RenderOptions, json::SessionReport, redact::Masker};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Write};
 use webrev_core::{
     normalize_url, Endpoint, EndpointConfidence, Finding, FindingKind, Method, Provenance, Scope,
@@ -250,20 +250,56 @@ fn finding_method(finding: &Finding) -> Method {
         .map_or(Method::Unknown, Method::parse)
 }
 
-fn matching_endpoint<'a>(finding: &Finding, endpoints: &'a [&Endpoint]) -> Option<&'a Endpoint> {
-    let url = finding.url.as_deref()?;
-    let method = finding_method(finding);
-    let normalized = normalize_url(url);
-    let candidates: Vec<_> = endpoints
-        .iter()
-        .copied()
-        .filter(|e| method == Method::Unknown || e.method == method)
-        .filter(|e| {
-            e.url == normalized
-                || (!url.contains("://") && url_path(&e.url) == url_path(&normalized))
-        })
-        .collect();
-    (candidates.len() == 1).then(|| candidates[0])
+/// Endpoint lookup index (PERF-10): matching used to scan every endpoint
+/// for every finding — O(findings × endpoints) with a URL normalization
+/// per pair, and the node/edge caps only applied after that product.
+/// Exact-URL and path keys are indexed once; a match still requires a
+/// unique candidate, exactly as the scan did.
+struct EndpointIndex<'a> {
+    endpoints: &'a [&'a Endpoint],
+    by_url: HashMap<&'a str, Vec<usize>>,
+    by_path: HashMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> EndpointIndex<'a> {
+    fn new(endpoints: &'a [&'a Endpoint]) -> Self {
+        let mut by_url: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut by_path: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, endpoint) in endpoints.iter().enumerate() {
+            by_url.entry(endpoint.url.as_str()).or_default().push(index);
+            by_path
+                .entry(url_path(&endpoint.url))
+                .or_default()
+                .push(index);
+        }
+        Self {
+            endpoints,
+            by_url,
+            by_path,
+        }
+    }
+
+    fn matching(&self, finding: &Finding) -> Option<&'a Endpoint> {
+        let url = finding.url.as_deref()?;
+        let method = finding_method(finding);
+        let normalized = normalize_url(url);
+        let mut candidates: Vec<usize> = Vec::new();
+        if let Some(indices) = self.by_url.get(normalized.as_str()) {
+            candidates.extend(indices);
+        }
+        if !url.contains("://") {
+            if let Some(indices) = self.by_path.get(url_path(&normalized)) {
+                for index in indices {
+                    if !candidates.contains(index) {
+                        candidates.push(*index);
+                    }
+                }
+            }
+        }
+        candidates
+            .retain(|&index| method == Method::Unknown || self.endpoints[index].method == method);
+        (candidates.len() == 1).then(|| self.endpoints[candidates[0]])
+    }
 }
 
 /// Record `relation` from every location a `Script`/`Link`/`SourceMap`
@@ -353,6 +389,7 @@ impl SessionReport {
             .iter()
             .filter(|e| opts.scope.matches(e.scope))
             .collect();
+        let index = EndpointIndex::new(&endpoints);
         let mut graph = RelationGraph::default();
         for endpoint in &endpoints {
             let key = endpoint_key(endpoint);
@@ -371,9 +408,15 @@ impl SessionReport {
         }
 
         for finding in self.kept_findings(opts) {
-            match finding.kind {
+            // Caps apply during construction: once nodes and edges are
+            // both full, no later finding can add anything.
+            if graph.nodes.len() >= MAX_GRAPH_NODES && graph.edges.len() >= MAX_GRAPH_EDGES {
+                graph.truncated = true;
+                break;
+            }
+            match &finding.kind {
                 FindingKind::Endpoint => {
-                    if let Some(endpoint) = matching_endpoint(finding, &endpoints) {
+                    if let Some(endpoint) = index.matching(finding) {
                         let ep_key = endpoint_key(endpoint);
                         if let Some(url) = finding.url.as_deref() {
                             for name in query_names(url) {
@@ -399,7 +442,7 @@ impl SessionReport {
                     let parameter = parameter_key(name);
                     graph.node(parameter.clone(), "parameter", name.to_owned(), None, None);
                     link_component(&mut graph, finding, &parameter, "mentions_parameter");
-                    if let Some(endpoint) = matching_endpoint(finding, &endpoints) {
+                    if let Some(endpoint) = index.matching(finding) {
                         graph.edge(endpoint_key(endpoint), parameter, "has_parameter");
                     }
                 }
@@ -433,7 +476,7 @@ impl SessionReport {
                         {
                             let parameter = parameter_key(name);
                             graph.node(parameter.clone(), "parameter", name.to_owned(), None, None);
-                            if let Some(endpoint) = matching_endpoint(finding, &endpoints) {
+                            if let Some(endpoint) = index.matching(finding) {
                                 graph.edge(endpoint_key(endpoint), parameter, "probed_parameter");
                             }
                         }

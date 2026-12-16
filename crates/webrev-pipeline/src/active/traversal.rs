@@ -8,7 +8,7 @@ use super::{
     client::vuln_finding, evidence::attach, transport::ProbeClient, urls::mutate_parameter,
 };
 use std::sync::LazyLock;
-use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId};
+use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId, Severity};
 
 /// Parameter names that commonly carry a filename or path the backend opens.
 const FILE_PARAM_HINTS: &[&str] = &["file", "path", "page", "template", "doc", "include", "load"];
@@ -85,7 +85,7 @@ pub(super) async fn check_path_traversal(
                     format!(
                         "possible path traversal / local file inclusion: {signature} contents returned for '{name}' parameter"
                     ),
-                    Confidence::High,
+                    Confidence::High, Severity::High,
                 ),
                 "path_traversal",
                 Some(name),

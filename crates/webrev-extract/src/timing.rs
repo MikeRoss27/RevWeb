@@ -50,6 +50,17 @@ impl ExtractorTimings {
         entry.1 += elapsed;
     }
 
+    /// Fold another accumulator into this one. The registry collects
+    /// per-run timings locally and merges afterwards, so parallel
+    /// extraction never serialises on the shared timing lock.
+    pub(crate) fn merge(&mut self, other: ExtractorTimings) {
+        for (key, (calls, total)) in other.entries {
+            let entry = self.entries.entry(key).or_insert((0, Duration::ZERO));
+            entry.0 += calls;
+            entry.1 += total;
+        }
+    }
+
     /// `true` when no extractor has run yet.
     #[must_use]
     pub fn is_empty(&self) -> bool {

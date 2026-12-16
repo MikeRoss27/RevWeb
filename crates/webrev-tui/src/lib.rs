@@ -1,5 +1,4 @@
 // crates/webrev-tui/src/lib.rs
-#![warn(clippy::all, clippy::pedantic)]
 // Justification: this is an application crate (anyhow at the boundary); the
 // event loop and scan launchers are inherently long and side-effecting, so a
 // handful of noisy pedantic lints are allowed with intent.
@@ -16,11 +15,14 @@
 //! Exposed as a library so the `webrev` CLI's `tui` subcommand can launch it,
 //! and as a thin binary of its own.
 
-pub mod app;
-pub mod brand;
-pub mod color;
-pub mod events;
-pub mod ui;
+pub(crate) mod app;
+pub(crate) mod events;
+pub(crate) mod ui;
+
+/// Brand assets and color policy live in `webrev-core` (ARCH-14) so
+/// the CLI need not depend on this crate for branding; re-exported
+/// for the TUI's internal `crate::brand` / `crate::color` paths.
+pub use webrev_core::{brand, color};
 
 mod runtime;
 

@@ -193,10 +193,14 @@ fn report_conversion_follows_the_input_and_bola_accepts_either_capture() {
                 "a-auth.json",
                 "--b-auth",
                 "b-auth.json",
+                "--scope",
+                "127.0.0.1",
             ],
         );
-        // A masked report is still a valid input: only credentials were hidden.
-        success(&output);
+        // A masked report is still a valid input: only credentials were
+        // hidden. Zero eligible pairs means no request was sent, so the
+        // run is incomplete coverage (exit 4) with its report written.
+        assert_eq!(output.status.code(), Some(4));
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("0 captured object pair"), "{stderr}");
     }

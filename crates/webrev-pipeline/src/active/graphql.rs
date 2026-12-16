@@ -27,7 +27,7 @@ use super::{
 use serde_json::Value;
 use webrev_core::{
     Confidence, EvidenceVerdict, Finding, FindingKind, FindingStatus, ProbeEvidence, Provenance,
-    SessionId, Source,
+    SessionId, Severity, Source,
 };
 
 /// `?query={__schema{types{name}}}`, percent-encoded for the query string.
@@ -101,7 +101,7 @@ async fn probe_introspection_signal(
             session,
             &probe,
             "graphql introspection enabled: __schema returned over GET",
-            Confidence::Medium,
+            Confidence::Medium, Severity::Medium,
         ),
         "graphql_introspection",
         None,

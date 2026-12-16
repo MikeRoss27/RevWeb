@@ -3917,6 +3917,7 @@ dependencies = [
 name = "webrev-browser"
 version = "0.2.2"
 dependencies = [
+ "base64 0.23.1",
  "chromiumoxide",
  "futures",
  "rand 0.10.4",
@@ -3975,6 +3976,7 @@ dependencies = [
 name = "webrev-extract"
 version = "0.2.2"
 dependencies = [
+ "aho-corasick",
  "lol_html",
  "regex",
  "serde",
@@ -4037,9 +4039,7 @@ dependencies = [
 name = "webrev-storage"
 version = "0.2.2"
 dependencies = [
- "async-trait",
  "serde",
- "tokio",
  "webrev-core",
 ]
 

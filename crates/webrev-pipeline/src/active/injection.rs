@@ -2,7 +2,7 @@
 use super::{
     client::vuln_finding, evidence::attach, transport::ProbeClient, urls::mutate_parameter,
 };
-use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId};
+use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId, Severity};
 
 const STRONG_SQL: &[&str] = &[
     "mysql_fetch",
@@ -116,7 +116,7 @@ pub(super) async fn check_open_redirect(
                 session,
                 &url,
                 format!("open redirect via '{parameter}' parameter{technique} (Location: {location})"),
-                Confidence::High,
+                Confidence::High, Severity::Medium,
             ),
             "open_redirect",
             Some(parameter),
@@ -177,6 +177,7 @@ pub(super) async fn check_param_fuzz(
                     &url,
                     format!("possible SQL injection: new database error '{signature}' for {point}"),
                     Confidence::Medium,
+                    Severity::High,
                 ),
                 "sql_error_differential",
                 Some(&point),
@@ -198,7 +199,7 @@ pub(super) async fn check_param_fuzz(
             let offset = body.find(&marker).unwrap_or(0);
             let excerpt: String = body[offset..].chars().take(160).collect();
             findings.push(attach(
-                vuln_finding(session, &url, format!("reflected parameter: literal markup echoed in HTML for {point} (possible XSS, verify context manually)"), Confidence::Low),
+                vuln_finding(session, &url, format!("reflected parameter: literal markup echoed in HTML for {point} (possible XSS, verify context manually)"), Confidence::Low, Severity::Medium),
                 "html_reflection", Some(&point), EvidenceVerdict::Signal,
                 vec![baseline.observation("baseline", ""), response.observation("probe", &excerpt)],
                 "Reflection in HTML is not JavaScript execution. JSON and escaped markup are not classified as XSS.",

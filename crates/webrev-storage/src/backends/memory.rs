@@ -2,7 +2,6 @@
 //! Process-local [`Storage`] for all scans and the TUI.
 
 use crate::port::Storage;
-use async_trait::async_trait;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use webrev_core::{Endpoint, Finding, Mission, Result, SessionId, WebrevError};
@@ -41,9 +40,8 @@ impl InMemoryStorage {
     }
 }
 
-#[async_trait]
 impl Storage for InMemoryStorage {
-    async fn create_session(&self, mission: &Mission) -> Result<()> {
+    fn create_session(&self, mission: &Mission) -> Result<()> {
         let mut state = self.lock()?;
         if state
             .sessions
@@ -55,37 +53,41 @@ impl Storage for InMemoryStorage {
         Ok(())
     }
 
-    async fn latest_session(&self) -> Result<Option<SessionId>> {
+    fn latest_session(&self) -> Result<Option<SessionId>> {
         Ok(self.lock()?.order.last().copied())
     }
 
-    async fn insert_finding(&self, finding: &Finding) -> Result<()> {
+    fn insert_finding_keyed(&self, finding: Finding, key: String) -> Result<()> {
+        // By value (RUST-7): a merge consumes the duplicate, a new
+        // finding is retained as-is — no clone of the finding (or
+        // its secret plaintext) on either path, and the dedup key
+        // was computed exactly once by the caller.
+        let session = finding.session_id;
         let mut state = self.lock()?;
-        let key = finding.dedup_key();
         let position = state
             .finding_indexes
-            .get(&finding.session_id)
+            .get(&session)
             .and_then(|index| index.get(&key))
             .copied();
-        let findings = state.findings.entry(finding.session_id).or_default();
+        let findings = state.findings.entry(session).or_default();
         if let Some(position) = position {
             let existing = findings
                 .get_mut(position)
                 .expect("finding index points to an existing vector entry");
-            existing.merge_from(finding.clone());
+            existing.merge_from(finding);
         } else {
             let position = findings.len();
-            findings.push(finding.clone());
+            findings.push(finding);
             state
                 .finding_indexes
-                .entry(finding.session_id)
+                .entry(session)
                 .or_default()
                 .insert(key, position);
         }
         Ok(())
     }
 
-    async fn insert_endpoint(&self, session: SessionId, endpoint: &Endpoint) -> Result<()> {
+    fn insert_endpoint(&self, session: SessionId, endpoint: Endpoint) -> Result<()> {
         let mut state = self.lock()?;
         let key = (endpoint.url.clone(), endpoint.method);
         let position = state
@@ -98,10 +100,10 @@ impl Storage for InMemoryStorage {
             let existing = endpoints
                 .get_mut(position)
                 .expect("endpoint index points to an existing vector entry");
-            existing.merge_from(endpoint);
+            existing.merge_from(&endpoint);
         } else {
             let position = endpoints.len();
-            endpoints.push(endpoint.clone());
+            endpoints.push(endpoint);
             state
                 .endpoint_indexes
                 .entry(session)
@@ -111,7 +113,7 @@ impl Storage for InMemoryStorage {
         Ok(())
     }
 
-    async fn insert_secret(&self, session: SessionId, fingerprint: &str) -> Result<()> {
+    fn insert_secret(&self, session: SessionId, fingerprint: &str) -> Result<()> {
         self.lock()?
             .secrets
             .entry(session)
@@ -120,7 +122,7 @@ impl Storage for InMemoryStorage {
         Ok(())
     }
 
-    async fn findings_by_session(&self, session: SessionId) -> Result<Vec<Finding>> {
+    fn findings_by_session(&self, session: SessionId) -> Result<Vec<Finding>> {
         Ok(self
             .lock()?
             .findings
@@ -129,7 +131,7 @@ impl Storage for InMemoryStorage {
             .unwrap_or_default())
     }
 
-    async fn endpoints_by_session(&self, session: SessionId) -> Result<Vec<Endpoint>> {
+    fn endpoints_by_session(&self, session: SessionId) -> Result<Vec<Endpoint>> {
         Ok(self
             .lock()?
             .endpoints
@@ -138,7 +140,7 @@ impl Storage for InMemoryStorage {
             .unwrap_or_default())
     }
 
-    async fn cleanup_session(&self, session: SessionId) -> Result<()> {
+    fn cleanup_session(&self, session: SessionId) -> Result<()> {
         let mut state = self.lock()?;
         state.sessions.remove(&session);
         state.order.retain(|s| *s != session);
@@ -156,11 +158,11 @@ mod tests {
     use super::*;
     use webrev_core::{Confidence, FindingKind, Method, Provenance, Scope, Source};
 
-    #[tokio::test]
-    async fn round_trips_findings_and_cleans_up() {
+    #[test]
+    fn round_trips_findings_and_cleans_up() {
         let store = InMemoryStorage::new();
         let mission = Mission::new("t", Scope::default(), vec![]);
-        store.create_session(&mission).await.unwrap();
+        store.create_session(&mission).unwrap();
 
         let f = Finding::new(
             mission.id,
@@ -170,57 +172,47 @@ mod tests {
             Confidence::High,
             Provenance::new(Source::JsAst, None),
         );
-        store.insert_finding(&f).await.unwrap();
+        store.insert_finding(f).unwrap();
         store
             .insert_endpoint(
                 mission.id,
-                &Endpoint::new("/api/x", Method::Get, Source::JsAst),
+                Endpoint::new("/api/x", Method::Get, Source::JsAst),
             )
-            .await
             .unwrap();
-        store.insert_secret(mission.id, "fp:abc").await.unwrap();
+        store.insert_secret(mission.id, "fp:abc").unwrap();
 
-        assert_eq!(
-            store.findings_by_session(mission.id).await.unwrap().len(),
-            1
-        );
-        assert_eq!(
-            store.endpoints_by_session(mission.id).await.unwrap().len(),
-            1
-        );
+        assert_eq!(store.findings_by_session(mission.id).unwrap().len(), 1);
+        assert_eq!(store.endpoints_by_session(mission.id).unwrap().len(), 1);
 
-        store.cleanup_session(mission.id).await.unwrap();
-        let remaining = store.findings_by_session(mission.id).await.unwrap();
+        store.cleanup_session(mission.id).unwrap();
+        let remaining = store.findings_by_session(mission.id).unwrap();
         assert_eq!(remaining, Vec::new());
     }
 
-    #[tokio::test]
-    async fn merges_endpoint_observations_by_method_and_url() {
+    #[test]
+    fn merges_endpoint_observations_by_method_and_url() {
         let store = InMemoryStorage::new();
         let session = SessionId::new();
         let url = "https://example.test/api/users";
         store
-            .insert_endpoint(session, &Endpoint::new(url, Method::Get, Source::JsAst))
-            .await
+            .insert_endpoint(session, Endpoint::new(url, Method::Get, Source::JsAst))
             .unwrap();
         store
-            .insert_endpoint(session, &Endpoint::new(url, Method::Get, Source::Browser))
-            .await
+            .insert_endpoint(session, Endpoint::new(url, Method::Get, Source::Browser))
             .unwrap();
         store
-            .insert_endpoint(session, &Endpoint::new(url, Method::Post, Source::JsAst))
-            .await
+            .insert_endpoint(session, Endpoint::new(url, Method::Post, Source::JsAst))
             .unwrap();
 
-        let endpoints = store.endpoints_by_session(session).await.unwrap();
+        let endpoints = store.endpoints_by_session(session).unwrap();
         assert_eq!(endpoints.len(), 2);
         let get = endpoints.iter().find(|e| e.method == Method::Get).unwrap();
         assert_eq!(get.source, Source::Browser);
         assert_eq!(get.confidence.score(), 100);
     }
 
-    #[tokio::test]
-    async fn indexed_findings_merge_provenance_and_keep_insertion_order() {
+    #[test]
+    fn indexed_findings_merge_provenance_and_keep_insertion_order() {
         let store = InMemoryStorage::new();
         let session = SessionId::new();
         let first = Finding::new(
@@ -243,16 +235,46 @@ mod tests {
             Provenance::new(Source::JsRegex, Some("b.js:2".into())),
         );
 
-        store.insert_finding(&first).await.unwrap();
-        store.insert_finding(&second).await.unwrap();
-        store.insert_finding(&repeated).await.unwrap();
+        store.insert_finding(first).unwrap();
+        store.insert_finding(second).unwrap();
+        store.insert_finding(repeated).unwrap();
 
-        let findings = store.findings_by_session(session).await.unwrap();
+        let findings = store.findings_by_session(session).unwrap();
         assert_eq!(findings.len(), 2);
         assert_eq!(findings[0].value, "GET /first");
         assert_eq!(findings[1].value, "GET /second");
         assert!(findings[0]
             .provenances
             .contains(&Provenance::new(Source::Browser, Some("/first".into()))));
+    }
+
+    /// RUST-7: inserting a duplicate by value merges into the
+    /// existing row (provenance + confidence), never a second row,
+    /// and the keyed path accepts the caller's dedup key.
+    #[test]
+    fn duplicate_insert_merges_by_value() {
+        let store = InMemoryStorage::new();
+        let session = SessionId::new();
+        let first = Finding::new(
+            session,
+            FindingKind::Secret,
+            None,
+            "fp:abc",
+            Confidence::Medium,
+            Provenance::new(Source::JsRegex, Some("a.js".into())),
+        )
+        .with_plaintext(Some("canary".into()));
+        let mut dup = first.clone();
+        dup.confidence = Confidence::High;
+        dup.provenance = Provenance::new(Source::JsAst, Some("b.js".into()));
+        dup.provenances = vec![dup.provenance.clone()];
+        let key = dup.dedup_key();
+        store.insert_finding(first).unwrap();
+        store.insert_finding_keyed(dup, key).unwrap();
+        let findings = store.findings_by_session(session).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].confidence, Confidence::High);
+        assert_eq!(findings[0].provenances.len(), 2);
+        assert_eq!(findings[0].plaintext.as_deref(), Some("canary"));
     }
 }

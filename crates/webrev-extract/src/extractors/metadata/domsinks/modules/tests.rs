@@ -519,12 +519,73 @@ fn function_summaries_follow_branches_loops_and_local_helpers() {
     ] {
         assert_eq!(labels(source, sink).len(), 1, "{source}");
     }
-    // A top-level return that is not last, or an unsupported statement, is dropped.
+    // TECH-4: switch arms and block-scoped branch declarations are
+    // summarized (may-taint merge), like branches and loops.
     for source in [
-        "export function source() { return 'a'; return location.hash; }",
-        "export function source() { var p = location.hash; switch (p) {} return p; }",
-        "export function source() { if (c) { let p = location.hash; return p; } }",
+        "export function source() { var p = location.hash; switch (p) { default: return p; } }",
+        "export function source() { if (c) { let p = location.hash; return p; } return 'x'; }",
     ] {
+        assert_eq!(labels(source, sink).len(), 1, "{source}");
+    }
+    // A top-level return that is not last is still dropped.
+    for source in ["export function source() { return 'a'; return location.hash; }"] {
         assert!(labels(source, sink).is_empty(), "{source}");
     }
+}
+
+/// TECH-4 cross-module: exported object/class/arrow callables resolve
+/// in the importing module, including dispatch on the imported table.
+#[test]
+fn tech4_cross_module_callable_shapes() {
+    for (source, sink) in [
+        (
+            "export const handlers = { render(x) { el.innerHTML = x; } };",
+            "import { handlers } from './source.js'; handlers.render(location.hash);",
+        ),
+        (
+            "export const handlers = { a(x) { el.innerHTML = x; }, b(x) { log(x); } };",
+            "import { handlers } from './source.js'; handlers[type](location.hash);",
+        ),
+        (
+            "export class Widget { render(x) { el.innerHTML = x; } }",
+            "import { Widget } from './source.js'; const w = new Widget(); w.render(location.hash);",
+        ),
+        (
+            "export const show = x => { el.innerHTML = x; };",
+            "import { show } from './source.js'; show(location.hash);",
+        ),
+        (
+            "export default { render(x) { el.innerHTML = x; } };",
+            "import handlers from './source.js'; handlers.render(location.hash);",
+        ),
+        (
+            "export const wrap = x => x.slice(1);",
+            "import { wrap } from './source.js'; el.innerHTML = wrap(location.hash);",
+        ),
+        (
+            "const handlers = { render(x) { el.innerHTML = x; } }; export { handlers };",
+            "import { handlers as h } from './source.js'; h[type](location.hash);",
+        ),
+    ] {
+        let found = flows(&[("source.js", source), ("sink.js", sink)]);
+        assert!(
+            found.iter().any(|f| f.value.starts_with("DOM XSS")),
+            "{source} // {sink}: {found:?}"
+        );
+    }
+    // Sanitizer in the exported callee stays clean across the boundary.
+    let found = flows(&[
+        (
+            "source.js",
+            "export const clean = x => DOMPurify.sanitize(x);",
+        ),
+        (
+            "sink.js",
+            "import { clean } from './source.js'; el.innerHTML = clean(location.hash);",
+        ),
+    ]);
+    assert!(
+        !found.iter().any(|f| f.value.starts_with("DOM XSS")),
+        "{found:?}"
+    );
 }

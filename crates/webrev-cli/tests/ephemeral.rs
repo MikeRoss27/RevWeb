@@ -157,7 +157,14 @@ fn zero_active_budget_is_wired_to_json_coverage_without_disk_output() {
             "-",
         ],
     );
-    success(&output);
+    // Zero requests sent is incomplete coverage: report on stdout,
+    // exit 4, not a clean success.
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let report: SessionReport = serde_json::from_slice(&output.stdout).unwrap();
     let coverage = report
         .findings

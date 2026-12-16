@@ -1,5 +1,4 @@
 // crates/webrev-cli/src/main.rs
-#![warn(clippy::all, clippy::pedantic)]
 // Justification: binary crate; anyhow carries error context, and the command
 // handlers document their own behaviour. `doc_markdown` is allowed because the
 // clap arg doc-comments double as `--help` text, where backticks and angle
@@ -19,15 +18,40 @@ use clap::Parser;
 use cli::Command;
 
 /// Exit status: 0 success, 1 runtime failure, 2 usage error (clap and
-/// [`commands::UsageError`]), 3 `--fail-on` threshold reached.
+/// [`commands::UsageError`]), 3 `--fail-on` threshold reached,
+/// 4 incomplete coverage (report still written), 130 interrupted.
 const EXIT_RUNTIME: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 const EXIT_FINDINGS: u8 = 3;
+const EXIT_INCOMPLETE: u8 = 4;
+const EXIT_INTERRUPTED: u8 = 130;
 
-/// A fix-it hint for common runtime failures.
+/// A fix-it hint for common runtime failures. Library errors are
+/// matched on their typed [`webrev_core::ErrorKind`] (RUST-5), not
+/// on message wording; substring checks remain only as a fallback
+/// for errors that never carried a kind (anyhow contexts, io).
 fn hint_for(error: &anyhow::Error) -> Option<&'static str> {
     if let Some(usage) = error.downcast_ref::<commands::UsageError>() {
         return usage.hint;
+    }
+    for cause in error.chain() {
+        if let Some(webrev) = cause.downcast_ref::<webrev_core::WebrevError>() {
+            return match webrev.kind() {
+                webrev_core::ErrorKind::Browser => {
+                    Some("dynamic analysis needs Chrome or Chromium installed and launchable")
+                }
+                webrev_core::ErrorKind::Parse => {
+                    Some("run a scan first, or point --input at an existing report")
+                }
+                webrev_core::ErrorKind::Auth => {
+                    Some("check the --auth-file / account file credentials shape")
+                }
+                webrev_core::ErrorKind::Scope => {
+                    Some("widen --scope/--scope-file, or seed the target origin explicitly")
+                }
+                _ => None,
+            };
+        }
     }
     let text = format!("{error:#}").to_ascii_lowercase();
     if text.contains("reading json report") {
@@ -42,18 +66,32 @@ fn hint_for(error: &anyhow::Error) -> Option<&'static str> {
 fn exit_code_and_print(error: &anyhow::Error) -> u8 {
     use std::io::IsTerminal;
     let findings = error.downcast_ref::<commands::FindingsFailure>().is_some();
-    let mode = webrev_tui::color::mode(std::io::stderr().is_terminal());
+    let incomplete = error.downcast_ref::<commands::IncompleteScan>().is_some();
+    let interrupted = error.downcast_ref::<commands::Interrupted>().is_some();
+    let mode = webrev_core::color::mode(std::io::stderr().is_terminal());
     let (red, reset) = if mode.enabled() {
         ("\x1b[1;31m", "\x1b[0m")
     } else {
         ("", "")
     };
-    let label = if findings { "findings" } else { "error" };
+    let label = if findings {
+        "findings"
+    } else if incomplete {
+        "incomplete"
+    } else if interrupted {
+        "interrupted"
+    } else {
+        "error"
+    };
     eprintln!("{red}{label}:{reset} {error:#}");
     if let Some(hint) = hint_for(error) {
         eprintln!("hint: {hint}");
     }
-    if findings {
+    if interrupted {
+        EXIT_INTERRUPTED
+    } else if incomplete {
+        EXIT_INCOMPLETE
+    } else if findings {
         EXIT_FINDINGS
     } else if error.downcast_ref::<commands::UsageError>().is_some() {
         EXIT_USAGE
@@ -78,7 +116,7 @@ async fn main() -> std::process::ExitCode {
     }
 
     let parsed = cli::Cli::parse();
-    webrev_tui::color::init(parsed.color.into());
+    webrev_core::color::init(parsed.color.into());
     progress::init(parsed.progress, parsed.quiet);
     // Brand every non-interactive command that works on a target; keep
     // `report` silent so its stdout stays pipe-clean, and let the TUI show its

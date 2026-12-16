@@ -1,11 +1,17 @@
 # crates/webrev-pipeline/Cargo.toml
 [package]
+# Internal workspace crate: distributed as binaries via GitHub
+# releases, never published to crates.io (RUST-10).
+publish = false
 name = "webrev-pipeline"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 webrev-core.workspace = true
@@ -28,5 +34,7 @@ futures.workspace = true
 tokio-tungstenite.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["net"] }
+# Tests drive raw sockets (tokio::io traits); declared here rather
+# than relying on feature unification from webrev-browser (RUST-13).
+tokio = { workspace = true, features = ["net", "io-util"] }
 http = "1.5.0"

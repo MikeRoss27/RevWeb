@@ -3,13 +3,16 @@
 //! return the endpoints observed via injected hooks and CDP network capture.
 
 mod capture;
+mod explore;
 mod provenance;
+
+pub use capture::CaptureTruncation;
 
 use self::capture::{AbortOnDrop, NetworkCapture};
 use crate::hooks;
 use crate::policy::{
-    destructive_keyword, interaction_refusal, request_refusal, DynamicRunReport, InteractionPolicy,
-    RefusalLog, RefusedInteraction,
+    destructive_keyword, interaction_refusal, request_refusal, DomInvaderCoverage,
+    DynamicRunReport, InteractionPolicy, RefusalLog, RefusedInteraction,
 };
 use crate::pool::BrowserPool;
 use crate::profile::BrowserProfile;
@@ -17,33 +20,83 @@ use chromiumoxide::cdp::browser_protocol::emulation::{
     SetGeolocationOverrideParams, SetTimezoneOverrideParams,
 };
 use chromiumoxide::cdp::browser_protocol::fetch::{
-    ContinueRequestParams, EventRequestPaused, FailRequestParams,
+    ContinueRequestParams, EventRequestPaused, FailRequestParams, HeaderEntry,
 };
-use chromiumoxide::cdp::browser_protocol::network::{
-    EnableParams, ErrorReason, Headers, SetExtraHttpHeadersParams,
-};
+use chromiumoxide::cdp::browser_protocol::network::{EnableParams, ErrorReason};
 use futures::StreamExt;
 use std::collections::BTreeSet;
 use std::fmt::Display;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
-use webrev_core::{Finding, Result, Scope, SessionId};
+use webrev_core::{auth_origin_allows, auth_origins_from_seeds, Finding, Result, Scope, SessionId};
 
 fn browser_request_allowed(scope: &Scope, url: &str) -> bool {
     if url.starts_with("about:") || url.starts_with("data:") || url.starts_with("blob:") {
         return true;
     }
-    (url.starts_with("http://")
-        || url.starts_with("https://")
-        || url.starts_with("ws://")
-        || url.starts_with("wss://"))
-        && !url.split_once("://").is_some_and(|(_, rest)| {
-            rest.split('/')
-                .next()
-                .is_some_and(|authority| authority.contains('@'))
+    // Canonical WHATWG parsing inside the scope gate: userinfo, backslash
+    // and numeric-IP spellings are judged as the host Chromium will use.
+    scope.allows_browser_url(url)
+}
+
+/// Headers to continue a paused request with, when operator credentials
+/// apply: the request's own headers with the auth headers merged over them.
+/// `None` (continue untouched, no credentials) unless the request's exact
+/// origin is a seeded origin — a sibling subdomain or an `https`→`http`
+/// downgrade inside scope receives no auth. This replaces
+/// `Network.setExtraHTTPHeaders`, which attached credentials to *every*
+/// request including WebSocket handshakes to any in-scope host; the
+/// trade-off is that operator auth headers no longer ride WebSocket
+/// handshakes (Fetch interception does not see them), while cookies the
+/// site itself set still do.
+fn auth_continue_headers(
+    auth_origins: &[String],
+    auth_headers: &[(String, String)],
+    request_url: &str,
+    original: &serde_json::Value,
+) -> Option<Vec<HeaderEntry>> {
+    if auth_headers.is_empty() || !auth_origin_allows(auth_origins, request_url) {
+        return None;
+    }
+    let original = original.as_object()?;
+    let mut entries: Vec<HeaderEntry> = original
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .as_str()
+                .map(|value| HeaderEntry::new(name.clone(), value.to_owned()))
         })
-        && scope.allows_browser_url(url)
+        .filter(|entry| {
+            !auth_headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(&entry.name))
+        })
+        .collect();
+    entries.extend(
+        auth_headers
+            .iter()
+            .map(|(name, value)| HeaderEntry::new(name.clone(), value.clone())),
+    );
+    Some(entries)
+}
+
+/// Whether a newly created target must be closed because the policy
+/// cannot intercept it. Fetch interception is attached to the main page
+/// session only; popup and worker targets would otherwise run with no
+/// method policy (scope still applies at the egress proxy). In
+/// `ObserveOnly` they are closed on creation; in `Explore` they are left
+/// alone (their requests pause unanswered at Fetch interception or go
+/// through the scoped proxy — see the coverage limitation text).
+fn should_close_target(policy: InteractionPolicy, target_type: &str, is_main: bool) -> bool {
+    // Fail closed on every non-main target type except the browser
+    // itself: dedicated workers (`worker`), tabs, OOPIF iframes and
+    // worklets are not Fetch-intercepted either, and a future CDP type
+    // must not become a silent policy bypass by omission from a list.
+    !is_main && policy == InteractionPolicy::ObserveOnly && target_type != "browser"
 }
 
 fn browser_err<E: Display>(e: E) -> webrev_core::WebrevError {
@@ -58,16 +111,24 @@ where
     F: std::future::Future<Output = std::result::Result<T, E>>,
     E: Display,
 {
+    with_timeout_dur(cancel, CDP_CALL_TIMEOUT, fut).await
+}
+
+/// [`with_timeout`] with an explicit bound, for setup steps whose
+/// legitimate duration differs (browser launch vs a CDP round-trip).
+async fn with_timeout_dur<F, T, E>(cancel: &CancellationToken, bound: Duration, fut: F) -> Result<T>
+where
+    F: std::future::Future<Output = std::result::Result<T, E>>,
+    E: Display,
+{
     tokio::select! {
-        res = tokio::time::timeout(CDP_CALL_TIMEOUT, fut) => match res {
+        res = tokio::time::timeout(bound, fut) => match res {
             Ok(inner) => inner.map_err(browser_err),
             Err(_) => Err(webrev_core::WebrevError::Browser(
                 "CDP call timed out".to_owned(),
             )),
         },
-        () = cancel.cancelled() => Err(webrev_core::WebrevError::Browser(
-            "cancelled".to_owned(),
-        )),
+        () = cancel.cancelled() => Err(webrev_core::WebrevError::Cancelled),
     }
 }
 
@@ -76,6 +137,16 @@ where
 /// would otherwise hang `run_dynamic` forever since the dwell-deadline is
 /// only checked *between* awaits, not during one.
 const CDP_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bound on acquiring a pooled browser (launch may retry once
+/// unsandboxed, each attempt bounded in the pool).
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(90);
+/// Bound on answering one paused Fetch request. On expiry the
+/// interceptor is declared dead and the session fails closed: a paused
+/// request must never wait forever, and must never be waved through.
+const INTERCEPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Slack over the dwell duration for the whole session (setup,
+/// navigation, collection), each step also individually bounded.
+const SESSION_SLACK: Duration = Duration::from_secs(180);
 
 /// Interval between active-interaction passes.
 const INTERACTION_STEP: Duration = Duration::from_millis(1500);
@@ -153,9 +224,19 @@ fn describe_script(index: usize) -> String {
   const defaultType = el.tagName === 'BUTTON' ? 'submit' : 'button';
   const submits = !!form && (el.getAttribute('type') || defaultType).toLowerCase() === 'submit';
   const anchor = el.closest('a');
+  const icon = el.querySelector('svg title, img, use');
+  const iconText = icon ? [icon.textContent, icon.getAttribute && icon.getAttribute('alt'),
+    icon.getAttribute && (icon.getAttribute('href') || icon.getAttribute('xlink:href'))]
+    .filter(Boolean).join(' ') : '';
+  const describedBy = el.getAttribute('aria-describedby');
+  const describedText = describedBy ? describedBy.split(/\s+/)
+    .map(id => {{ const n = document.getElementById(id); return n ? n.textContent : ''; }})
+    .join(' ') : '';
   const text = [el.id, el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className,
     el.getAttribute('name'), el.getAttribute('value'), el.getAttribute('title'),
     el.getAttribute('aria-label'), el.getAttribute('onclick'), el.getAttribute('formaction'),
+    el.getAttribute('data-action'), el.getAttribute('data-testid'), el.getAttribute('data-test'),
+    iconText, describedText,
     el.textContent, anchor && anchor.getAttribute('href'), form && form.getAttribute('action')]
     .filter(Boolean).join(' ');
   const label = (el.id && ('#' + el.id)) || el.getAttribute('aria-label')
@@ -321,34 +402,102 @@ pub async fn run_dynamic_with_report(
     session: SessionId,
     cancel: CancellationToken,
 ) -> Result<DynamicRunReport> {
+    profile.auth.validate()?;
     let scope = profile.scope.clone().unwrap_or_else(|| {
-        Scope::host_of(url)
-            .map_or_else(Scope::default, |host| Scope::new(vec![host.into()], vec![]))
+        Scope::host_of(url).map_or_else(Scope::default, |host| Scope::new(vec![host], vec![]))
     });
     if !browser_request_allowed(&scope, url) {
         return Err(webrev_core::WebrevError::Config(format!(
-            "dynamic seed out of scope: {url}"
+            "dynamic seed out of scope: {}",
+            webrev_core::redact_url(url)
         )));
     }
-    let mut browser = pool.acquire_with_scope(profile, &scope).await?;
+    let mut browser = with_timeout_dur(
+        &cancel,
+        ACQUIRE_TIMEOUT,
+        pool.acquire_with_scope(profile, &scope),
+    )
+    .await?;
     // Reused profiles can have browser-background denials from the previous dwell.
     // Keep this report scoped to the current capture window.
     let _ = browser.take_refusals();
-    let page = browser.new_page("about:blank").await?;
+    let page = with_timeout(&cancel, browser.new_page("about:blank")).await?;
+    let main_target_id = page.target_id().clone();
+    let closed_targets = Arc::new(Mutex::new(0usize));
+    let guard_overflow = Arc::new(AtomicBool::new(false));
+    let guard_failed = Arc::new(AtomicBool::new(false));
+    let interceptor_failed = Arc::new(AtomicBool::new(false));
+    // Target guard: close popup/worker targets the policy cannot
+    // intercept (ObserveOnly). Registered before navigation so no target
+    // created by the page escapes it.
+    let target_guard = if profile.interaction_policy == InteractionPolicy::ObserveOnly {
+        match with_timeout(&cancel, browser.target_created_listener()).await {
+            Ok(mut created) => {
+                let policy = profile.interaction_policy;
+                // The guard needs to close targets through the browser;
+                // it borrows a second pool handle to the same browser via
+                // the page's browser connection is not exposed, so closing
+                // goes through a dedicated task fed by this listener and
+                // the shared `browser` handle below.
+                // Bounded: a popup flood must not queue target ids
+                // without limit. Overflow fails the session closed
+                // (checked in the dwell loop) rather than letting
+                // uninterceptable targets accumulate.
+                let (tx, rx) = tokio::sync::mpsc::channel::<
+                    chromiumoxide::cdp::browser_protocol::target::TargetId,
+                >(256);
+                let guard_overflow = Arc::clone(&guard_overflow);
+                let listener = tokio::spawn(async move {
+                    while let Some(event) = created.next().await {
+                        let info = &event.target_info;
+                        if should_close_target(
+                            policy,
+                            &info.r#type,
+                            info.target_id == main_target_id,
+                        ) {
+                            if tx.try_send(info.target_id.clone()).is_err() {
+                                guard_overflow.store(true, Ordering::SeqCst);
+                            }
+                        }
+                    }
+                });
+                Some((AbortOnDrop(listener), rx))
+            }
+            Err(_) => {
+                // ObserveOnly without its target guard is not
+                // ObserveOnly: fail the session closed below (through
+                // the normal cleanup path) instead of navigating.
+                guard_failed.store(true, Ordering::SeqCst);
+                None
+            }
+        }
+    } else {
+        None
+    };
 
+    let mut target_guard = target_guard;
     let result = async {
+        if guard_failed.load(Ordering::SeqCst) {
+            return Err(webrev_core::WebrevError::Browser(
+                "popup/worker target guard unavailable; session aborted fail-closed".into(),
+            ));
+        }
         // Fetch interception pauses every request before network I/O, including
         // redirects, scripts, images and XHR. WebSocket handshakes bypass CDP
         // Fetch interception and are enforced separately by the scoped egress proxy.
-        let mut paused = page
-            .event_listener::<EventRequestPaused>()
-            .await
-            .map_err(browser_err)?;
+        let mut paused = with_timeout(&cancel, page.event_listener::<EventRequestPaused>()).await?;
         let intercept_page = page.clone();
         let intercept_scope = scope.clone();
+        let auth_origins = if profile.auth_origins.is_empty() {
+            auth_origins_from_seeds(&[url.to_owned()])
+        } else {
+            profile.auth_origins.clone()
+        };
+        let auth_headers = profile.auth.effective_headers();
         let refusals = Arc::new(Mutex::new(RefusalLog::default()));
         let captured_refusals = Arc::clone(&refusals);
         let interaction_policy = profile.interaction_policy;
+        let intercept_failed = Arc::clone(&interceptor_failed);
         let interceptor = tokio::spawn(async move {
             while let Some(event) = paused.next().await {
                 let refusal = request_refusal(
@@ -361,62 +510,80 @@ pub async fn run_dynamic_with_report(
                         captured.record(&event.request.url, &event.request.method, reason);
                     }
                 }
-                let result = if refusal.is_none() {
-                    intercept_page
-                        .execute(ContinueRequestParams::new(event.request_id.clone()))
-                        .await
-                        .map(|_| ())
-                } else {
-                    intercept_page
-                        .execute(FailRequestParams::new(
-                            event.request_id.clone(),
-                            ErrorReason::BlockedByClient,
-                        ))
-                        .await
-                        .map(|_| ())
+                let answer = async {
+                    if refusal.is_none() {
+                        let mut params = ContinueRequestParams::new(event.request_id.clone());
+                        params.headers = auth_continue_headers(
+                            &auth_origins,
+                            &auth_headers,
+                            &event.request.url,
+                            event.request.headers.inner(),
+                        );
+                        intercept_page.execute(params).await.map(|_| ())
+                    } else {
+                        intercept_page
+                            .execute(FailRequestParams::new(
+                                event.request_id.clone(),
+                                ErrorReason::BlockedByClient,
+                            ))
+                            .await
+                            .map(|_| ())
+                    }
                 };
-                if result.is_err() {
+                // Fail closed: a dead or stalled interceptor leaves
+                // requests paused forever. Declare failure and let the
+                // dwell loop abort the session (page closed, browser
+                // discarded) instead of waving traffic through.
+                if !matches!(
+                    tokio::time::timeout(INTERCEPT_TIMEOUT, answer).await,
+                    Ok(Ok(()))
+                ) {
+                    intercept_failed.store(true, Ordering::SeqCst);
                     break;
                 }
             }
         });
         let interceptor = AbortOnDrop(interceptor);
 
-        page.evaluate_on_new_document(profile.init_script())
-            .await
-            .map_err(browser_err)?;
-        page.evaluate_on_new_document(hooks::INSTALL_HOOKS.to_owned())
-            .await
-            .map_err(browser_err)?;
-
-        page.execute(SetTimezoneOverrideParams::new(profile.timezone.clone()))
-            .await
-            .map_err(browser_err)?;
+        with_timeout(
+            &cancel,
+            page.evaluate_on_new_document(profile.init_script()),
+        )
+        .await?;
+        with_timeout(
+            &cancel,
+            page.evaluate_on_new_document(hooks::INSTALL_HOOKS.to_owned()),
+        )
+        .await?;
+        // DOM Invader lite (TECH-5): sink hooks + per-run canary.
+        // Enabled by default only in Explore; ObserveOnly needs the
+        // explicit opt-in on the profile.
+        let canary = profile.dom_invader_enabled().then(hooks::Canary::new);
+        if let Some(canary) = &canary {
+            with_timeout(
+                &cancel,
+                page.evaluate_on_new_document(hooks::sink_hooks_script(canary)),
+            )
+            .await?;
+        }
+        with_timeout(
+            &cancel,
+            page.execute(SetTimezoneOverrideParams::new(profile.timezone.clone())),
+        )
+        .await?;
         if let Some((latitude, longitude)) = profile.geolocation {
             let geo = SetGeolocationOverrideParams::builder()
                 .latitude(latitude)
                 .longitude(longitude)
                 .accuracy(10.0)
                 .build();
-            page.execute(geo).await.map_err(browser_err)?;
+            with_timeout(&cancel, page.execute(geo)).await?;
         }
-        page.execute(EnableParams::default())
-            .await
-            .map_err(browser_err)?;
+        with_timeout(&cancel, page.execute(EnableParams::default())).await?;
 
-        // Authenticated context: apply cookies/headers/bearer to every request.
-        if !profile.auth.is_empty() {
-            let mut map = serde_json::Map::new();
-            for (name, value) in profile.auth.effective_headers() {
-                map.insert(name, serde_json::Value::String(value));
-            }
-            let headers = Headers::new(serde_json::Value::Object(map));
-            page.execute(SetExtraHttpHeadersParams::new(headers))
-                .await
-                .map_err(browser_err)?;
-        }
-
-        let capture = NetworkCapture::start(&page, &cancel).await?;
+        // Authenticated context: credentials are injected by the Fetch
+        // interceptor above, per request, only to seeded origins.
+        let capture = with_timeout(&cancel, NetworkCapture::start(&page, &cancel)).await?;
 
         with_timeout(&cancel, page.goto(url)).await?;
 
@@ -428,10 +595,53 @@ pub async fn run_dynamic_with_report(
         // controls instead of repeatedly re-examining the first
         // `MAX_CLICKS_PER_PASS` while later ones are never reached.
         let deadline = Instant::now() + duration;
+        let mut seen_states: BTreeSet<u64> = BTreeSet::new();
+        let mut states_deduped = 0usize;
         let mut refused_interactions: Vec<RefusedInteraction> = Vec::new();
         let mut refused_interaction_count = 0usize;
         let mut refused_seen: BTreeSet<(String, String)> = BTreeSet::new();
         while Instant::now() < deadline && !cancel.is_cancelled() {
+            // Watchdog: interceptor death or target-guard overflow
+            // means requests may be paused unanswered or targets
+            // unintercepted. Fail closed, do not keep dwelling.
+            if interceptor_failed.load(Ordering::SeqCst) || interceptor.is_finished() {
+                return Err(webrev_core::WebrevError::Browser(
+                    "fetch interceptor failed; session aborted fail-closed".into(),
+                ));
+            }
+            if guard_overflow.load(Ordering::SeqCst) {
+                return Err(webrev_core::WebrevError::Browser(
+                    "popup/worker target guard overflowed; session aborted fail-closed".into(),
+                ));
+            }
+            // Close popup/worker targets queued by the guard.
+            if let Some((_, rx)) = target_guard.as_mut() {
+                while let Ok(target_id) = rx.try_recv() {
+                    if browser.close_target(target_id).await.is_ok() {
+                        if let Ok(mut count) = closed_targets.lock() {
+                            *count += 1;
+                        }
+                    } else {
+                        guard_overflow.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+            // SPA state dedup (TECH-9): fingerprint the structural
+            // state and count repeats. Controls are already
+            // seen-marked so they are not re-clicked; the fingerprint
+            // is what the coverage evidence reports, and the canary
+            // probes below run once, not per state.
+            if profile.interaction_policy == InteractionPolicy::Explore {
+                if let Ok(value) =
+                    with_timeout(&cancel, page.evaluate(explore::STATE_FINGERPRINT_SCRIPT)).await
+                {
+                    if let Ok(fingerprint) = value.into_value::<String>() {
+                        if !seen_states.insert(explore::state_hash(&fingerprint)) {
+                            states_deduped += 1;
+                        }
+                    }
+                }
+            }
             let count: usize = if profile.interaction_policy == InteractionPolicy::Explore {
                 with_timeout(&cancel, page.evaluate(count_interactive_script()))
                     .await
@@ -554,28 +764,166 @@ pub async fn run_dynamic_with_report(
             }
         }
 
+        if let Some((_, rx)) = target_guard.as_mut() {
+            while let Ok(target_id) = rx.try_recv() {
+                if browser.close_target(target_id).await.is_ok() {
+                    if let Ok(mut count) = closed_targets.lock() {
+                        *count += 1;
+                    }
+                } else {
+                    guard_overflow.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+        if guard_overflow.load(Ordering::SeqCst) {
+            return Err(webrev_core::WebrevError::Browser(
+                "popup/worker target guard overflowed; session aborted fail-closed".into(),
+            ));
+        }
+        // DOM Invader probes (TECH-5/9), bounded and after the click
+        // dwell so they run against the explored state: fragment,
+        // postMessage, storage and form-fill on this document, then
+        // the query vector as a final navigation. Sink hits are
+        // collected before the navigation (records are per-document)
+        // and merged with the query document's.
+        let mut dom_coverage = DomInvaderCoverage {
+            enabled: canary.is_some(),
+            states_seen: seen_states.len(),
+            states_deduped,
+            ..DomInvaderCoverage::default()
+        };
+        let mut sink_hits: Vec<hooks::SinkHit> = Vec::new();
+        if let Some(canary) = &canary {
+            if !cancel.is_cancelled() {
+                for (vector, script) in [
+                    ("fragment", explore::fragment_probe_script(canary)),
+                    ("postmessage", explore::postmessage_probe_script(canary)),
+                    ("storage", explore::storage_probe_script(canary)),
+                ] {
+                    if with_timeout(&cancel, page.evaluate(script)).await.is_ok() {
+                        dom_coverage.probes_run.push(vector.to_owned());
+                    }
+                    tokio::select! {
+                        () = cancel.cancelled() => break,
+                        () = tokio::time::sleep(CLICK_SETTLE) => {},
+                    }
+                }
+                if !cancel.is_cancelled() {
+                    if let Ok(value) =
+                        with_timeout(&cancel, page.evaluate(explore::form_fill_script(canary)))
+                            .await
+                    {
+                        dom_coverage.forms_filled = value.into_value::<usize>().unwrap_or(0);
+                        dom_coverage.probes_run.push("form".to_owned());
+                    }
+                    tokio::select! {
+                        () = cancel.cancelled() => {},
+                        () = tokio::time::sleep(CLICK_SETTLE) => {},
+                    }
+                }
+                if let Ok(value) =
+                    with_timeout(&cancel, page.evaluate(hooks::COLLECT_SINK_HOOKS)).await
+                {
+                    if let Ok(raw) = value.into_value::<String>() {
+                        let log = hooks::SinkLog::parse(&raw);
+                        dom_coverage.sink_records_dropped += log.dropped;
+                        sink_hits.extend(log.records);
+                    }
+                }
+                if !cancel.is_cancelled() {
+                    if let Some(query_url) = explore::query_probe_url(url, canary) {
+                        if browser_request_allowed(&scope, &query_url)
+                            && with_timeout(&cancel, page.goto(query_url.as_str()))
+                                .await
+                                .is_ok()
+                        {
+                            dom_coverage.probes_run.push("query".to_owned());
+                            tokio::select! {
+                                () = cancel.cancelled() => {},
+                                () = tokio::time::sleep(Duration::from_millis(500)) => {},
+                            }
+                            if let Ok(value) =
+                                with_timeout(&cancel, page.evaluate(hooks::COLLECT_SINK_HOOKS))
+                                    .await
+                            {
+                                if let Ok(raw) = value.into_value::<String>() {
+                                    let log = hooks::SinkLog::parse(&raw);
+                                    dom_coverage.sink_records_dropped += log.dropped;
+                                    sink_hits.extend(log.records);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            dom_coverage.sink_hits = sink_hits.len();
+        }
         // Read back the hook log, then stop capturing.
         let raw: String = with_timeout(&cancel, page.evaluate(hooks::COLLECT_HOOKS))
             .await?
             .into_value()
             .map_err(browser_err)?;
         interceptor.abort();
-        let findings = capture.findings(&raw, url, &scope, session, interaction_policy);
+        let (mut findings, capture_truncation) =
+            capture.findings(&raw, url, &scope, session, interaction_policy);
+        if let Some(canary) = &canary {
+            findings.extend(hooks::sink_findings(&sink_hits, url, session, canary));
+            // The query probe URL itself is captured as an endpoint, and
+            // the page may re-emit the token in later requests: no
+            // finding from this run may carry it in clear.
+            for finding in &mut findings {
+                canary.scrub_finding(finding);
+            }
+        }
 
         let mut captured = refusals
             .lock()
             .map(|captured| captured.clone())
             .unwrap_or_default();
         captured.merge(browser.take_refusals());
+        if let Some(canary) = &canary {
+            for refused in &mut captured.requests {
+                refused.url = canary.scrub_text(&refused.url);
+                refused.method = canary.scrub_text(&refused.method);
+            }
+            for refused in &mut refused_interactions {
+                refused.label = canary.scrub_text(&refused.label);
+                refused.reason = canary.scrub_text(&refused.reason);
+            }
+        }
         Ok(DynamicRunReport {
             findings,
             refused_requests: captured.requests,
             refused_request_count: captured.count,
             refused_interactions,
             refused_interaction_count,
+            closed_target_count: closed_targets
+                .lock()
+                .map(|count| *count)
+                .unwrap_or_default(),
+            capture_truncation,
+            dom_invader: dom_coverage,
         })
+    };
+    let (result, session_timed_out) =
+        match tokio::time::timeout(duration + SESSION_SLACK, result).await {
+            Ok(result) => (result, false),
+            Err(_) => (
+                Err(webrev_core::WebrevError::Browser(
+                    "dynamic session exceeded its global time bound; aborted fail-closed".into(),
+                )),
+                true,
+            ),
+        };
+    if interceptor_failed.load(Ordering::SeqCst)
+        || guard_overflow.load(Ordering::SeqCst)
+        || guard_failed.load(Ordering::SeqCst)
+        || session_timed_out
+    {
+        // A failed session may leave the page/browser wedged; do not
+        // return it to the reusable pool.
+        browser.discard();
     }
-    .await;
     // Cleanup uses a fresh token so mission cancellation cannot skip tab closure.
     // A failed close discards the browser rather than returning an active page
     // to the reusable pool.

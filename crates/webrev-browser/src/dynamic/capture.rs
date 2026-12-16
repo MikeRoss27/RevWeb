@@ -3,7 +3,7 @@
 use super::provenance::{record_page, request_document, SocketProvenance};
 use super::{browser_err, browser_request_allowed};
 use crate::har::HarEntry;
-use crate::hooks::HookRecord;
+use crate::hooks::{HookLog, HookRecord, MAX_HOOK_RECORDS};
 use crate::policy::{request_refusal, InteractionPolicy};
 use chromiumoxide::cdp::browser_protocol::network::{
     EventRequestWillBeSent, EventWebSocketCreated, EventWebSocketFrameReceived,
@@ -24,6 +24,32 @@ const MAX_WS_FRAMES: usize = 50;
 const MAX_WS_PAYLOAD_CHARS: usize = 500;
 const MAX_HAR_ENTRIES: usize = 2000;
 const MAX_WS_SCRIPT_ASSOCIATIONS: usize = 2000;
+/// Byte companions to the count caps (BUG-9): a looping page must not
+/// OOM the scanner through any single capture category. Every drop is
+/// counted in [`CaptureTruncation`] and surfaced in coverage evidence.
+const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SOCKETS: usize = 2000;
+const MAX_FRAME_BYTES: usize = 256 * 1024;
+const MAX_HOOK_JSON_BYTES: usize = 4 * 1024 * 1024;
+
+/// Records dropped by the capture bounds, per category.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct CaptureTruncation {
+    pub hook_records_dropped: usize,
+    pub requests_dropped: usize,
+    pub sockets_dropped: usize,
+    pub frames_dropped: usize,
+}
+
+impl CaptureTruncation {
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.hook_records_dropped > 0
+            || self.requests_dropped > 0
+            || self.sockets_dropped > 0
+            || self.frames_dropped > 0
+    }
+}
 
 /// Capture tasks must stop even if setup, navigation or collection fails.
 pub(super) struct AbortOnDrop(pub(super) tokio::task::JoinHandle<()>);
@@ -31,6 +57,10 @@ pub(super) struct AbortOnDrop(pub(super) tokio::task::JoinHandle<()>);
 impl AbortOnDrop {
     pub(super) fn abort(&self) {
         self.0.abort();
+    }
+
+    pub(super) fn is_finished(&self) -> bool {
+        self.0.is_finished()
     }
 }
 
@@ -53,8 +83,11 @@ struct SocketObservation {
 #[derive(Default)]
 struct NetworkEvents {
     requests: Vec<RequestObservation>,
+    request_bytes: usize,
     sockets: HashMap<RequestId, SocketObservation>,
     frames: Vec<(RequestId, &'static str, String)>,
+    frame_bytes: usize,
+    truncation: CaptureTruncation,
 }
 
 pub(super) struct NetworkCapture {
@@ -90,8 +123,12 @@ impl NetworkCapture {
                 let Ok(mut captured) = captured.lock() else {
                     break;
                 };
-                if captured.requests.len() < MAX_HAR_ENTRIES {
-                    let request = &event.request;
+                let request = &event.request;
+                let approx = request.url.len() + request.method.len() + 512;
+                if captured.requests.len() < MAX_HAR_ENTRIES
+                    && captured.request_bytes.saturating_add(approx) <= MAX_REQUEST_BYTES
+                {
+                    captured.request_bytes += approx;
                     let headers = serde_json::to_value(&request.headers)
                         .ok()
                         .and_then(|value| serde_json::from_value(value).ok())
@@ -104,6 +141,8 @@ impl NetworkCapture {
                         },
                         document: request_document(&event).map(str::to_owned),
                     });
+                } else {
+                    captured.truncation.requests_dropped += 1;
                 }
             }
         }));
@@ -123,13 +162,19 @@ impl NetworkCapture {
                 } else {
                     None
                 };
-                captured.sockets.insert(
-                    event.request_id.clone(),
-                    SocketObservation {
-                        url: event.url.clone(),
-                        script_id,
-                    },
-                );
+                if captured.sockets.len() < MAX_SOCKETS
+                    || captured.sockets.contains_key(&event.request_id)
+                {
+                    captured.sockets.insert(
+                        event.request_id.clone(),
+                        SocketObservation {
+                            url: event.url.clone(),
+                            script_id,
+                        },
+                    );
+                } else {
+                    captured.truncation.sockets_dropped += 1;
+                }
             }
         }));
         let captured = Arc::clone(&events);
@@ -169,7 +214,7 @@ impl NetworkCapture {
         scope: &Scope,
         session: SessionId,
         policy: InteractionPolicy,
-    ) -> Vec<Finding> {
+    ) -> (Vec<Finding>, CaptureTruncation) {
         for task in &self.tasks {
             task.abort();
         }
@@ -179,8 +224,24 @@ impl NetworkCapture {
             .map(|mut captured| std::mem::take(&mut *captured))
             .unwrap_or_default();
         let pages = self.provenance.map(SocketProvenance::finish);
+        let mut truncation = events.truncation;
         let mut endpoints = EndpointFindings::default();
-        for record in serde_json::from_str::<Vec<HookRecord>>(hooks).unwrap_or_default() {
+        // Bound the read-back JSON before parsing it, and the record
+        // count after: the in-page cap should already hold, but the page
+        // is hostile and can rewrite `window.__webrev` itself.
+        let log = if hooks.len() > MAX_HOOK_JSON_BYTES {
+            truncation.hook_records_dropped += 1;
+            HookLog::default()
+        } else {
+            HookLog::parse(hooks)
+        };
+        truncation.hook_records_dropped += log.dropped;
+        let mut records = log.records;
+        if records.len() > MAX_HOOK_RECORDS {
+            truncation.hook_records_dropped += records.len() - MAX_HOOK_RECORDS;
+            records.truncate(MAX_HOOK_RECORDS);
+        }
+        for record in records {
             if let Some((url, method)) = allowed_hook_url(seed, &record, scope, policy) {
                 let primary = record.trigger.map(|trigger| format!("click: {trigger}"));
                 endpoints.insert(session, &url, method, Confidence::High, primary);
@@ -237,7 +298,7 @@ impl NetworkCapture {
             record_page(&mut finding, document, scope);
             endpoints.findings.push(finding);
         }
-        endpoints.findings
+        (endpoints.findings, truncation)
     }
 }
 
@@ -248,10 +309,16 @@ fn collect_frame(
     payload: &str,
 ) {
     if let Ok(mut events) = events.lock() {
-        if events.frames.len() < MAX_WS_FRAMES {
-            events
-                .frames
-                .push((id.clone(), direction, payload.to_owned()));
+        // Truncate at collection, not just at render: the stored copy is
+        // what a flooding page inflates.
+        let stored: String = payload.chars().take(MAX_WS_PAYLOAD_CHARS).collect();
+        if events.frames.len() < MAX_WS_FRAMES
+            && events.frame_bytes.saturating_add(stored.len()) <= MAX_FRAME_BYTES
+        {
+            events.frame_bytes += stored.len();
+            events.frames.push((id.clone(), direction, stored));
+        } else {
+            events.truncation.frames_dropped += 1;
         }
     }
 }
@@ -340,5 +407,39 @@ mod tests {
             .map(|proof| proof.location.as_deref())
             .collect();
         assert_eq!(locations, [Some("click: First"), Some("click: Second")]);
+    }
+
+    /// BUG-9: a flooding page is bounded per category and the drops are
+    /// counted, not silent.
+    #[test]
+    fn frame_flood_is_bounded_and_counted() {
+        let events = Mutex::new(NetworkEvents::default());
+        let id = RequestId::new("ws-1");
+        let payload = "x".repeat(100_000);
+        for _ in 0..500 {
+            collect_frame(&events, &id, "sent", &payload);
+        }
+        let events = events.lock().unwrap();
+        assert!(events.frames.len() <= MAX_WS_FRAMES);
+        assert!(events.frame_bytes <= MAX_FRAME_BYTES);
+        assert!(
+            events
+                .frames
+                .iter()
+                .all(|(_, _, p)| p.chars().count() <= MAX_WS_PAYLOAD_CHARS),
+            "stored payloads are truncated at collection"
+        );
+        assert_eq!(events.truncation.frames_dropped, 500 - events.frames.len());
+        assert!(events.truncation.any());
+    }
+
+    #[test]
+    fn hook_log_parse_tolerates_legacy_and_new_shapes() {
+        let new = HookLog::parse(r#"{"records":[{"method":"GET","url":"/a"}],"dropped":7}"#);
+        assert_eq!(new.records.len(), 1);
+        assert_eq!(new.dropped, 7);
+        let legacy = HookLog::parse(r#"[{"method":"POST","url":"/b","trigger":"btn"}]"#);
+        assert_eq!(legacy.records.len(), 1);
+        assert_eq!(legacy.dropped, 0);
     }
 }
