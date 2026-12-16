@@ -3,7 +3,7 @@
 
 use super::super::ast::{member_expr_path, member_prop_name};
 use super::super::sinks::{NON_STRING_RESULT_CALLS, SIDE_EFFECT_METHOD_CALLS};
-use super::{member_chain, ChainSegment, ImportedFunction, Taint, TaintVisitor};
+use super::{expanded_args, member_chain, ChainSegment, ImportedFunction, Taint, TaintVisitor};
 use std::collections::{BTreeMap, BTreeSet};
 use swc_core::ecma::ast::{Expr, ExprOrSpread};
 
@@ -259,6 +259,7 @@ impl TaintVisitor {
             nav_safe: function.returns_nav_safe,
             ..Taint::from_origin(origin)
         });
+        let args = expanded_args(args);
         for (index, suffix, html_safe, nav_safe, attr_safe) in &function.param_returns {
             let Some(arg) = args.get(*index).filter(|arg| arg.spread.is_none()) else {
                 continue;

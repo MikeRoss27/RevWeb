@@ -195,6 +195,7 @@ impl Visit for TaintVisitor {
         // whose constructor sinks its parameter.
         if let Some(function) = self.resolve_callable(&new_expr.callee) {
             if let Some(args) = &new_expr.args {
+                let args = &super::expanded_args(args);
                 if args.iter().all(|arg| arg.spread.is_none()) {
                     for (index, suffix, sink, context) in &function.sinks {
                         if let Some(arg) = args.get(*index) {
@@ -356,6 +357,10 @@ impl Visit for TaintVisitor {
                 .iter()
                 .flat_map(|param| pat_bound_names(&param.pat))
                 .collect(),
+            arguments: super::ArgumentsKind::Plain {
+                origins: Vec::new(),
+                unverified: self.unverified_spans.contains(&span_tuple(f.span())),
+            },
             event_param: is_form_handler
                 .then(|| form_event_param(f.params.first().map(|p| &p.pat)))
                 .flatten(),
@@ -384,6 +389,22 @@ impl Visit for TaintVisitor {
         self.seed_params_for(span_tuple(f.span()), &pats);
         if let Some(first) = f.params.first() {
             self.seed_handler_pattern(&first.pat, is_handler);
+        }
+        // `arguments[i]` reads parameter `i` (PR3 #75), with
+        // whatever taint the parameter was seeded with above.
+        let arguments_origins: Vec<Option<String>> = pats
+            .iter()
+            .map(|pat| {
+                pat_bound_names(pat)
+                    .iter()
+                    .find_map(|name| self.lookup(name))
+                    .map(|taint| taint.origin)
+            })
+            .collect();
+        if let Some(frame) = self.fn_frames.last_mut() {
+            if let super::ArgumentsKind::Plain { origins, .. } = &mut frame.arguments {
+                *origins = arguments_origins;
+            }
         }
         f.visit_children_with(self);
         self.fn_frames.pop();
@@ -415,6 +436,10 @@ impl Visit for TaintVisitor {
         }
         self.fn_frames.push(FnFrame {
             bound,
+            arguments: super::ArgumentsKind::Plain {
+                origins: Vec::new(),
+                unverified: false,
+            },
             event_param: None,
             is_form_handler: false,
             this_is_component: is_component,
@@ -468,6 +493,7 @@ impl Visit for TaintVisitor {
             .is_some_and(|frame| frame.this_is_component);
         self.fn_frames.push(FnFrame {
             bound: a.params.iter().flat_map(pat_bound_names).collect(),
+            arguments: super::ArgumentsKind::Inherited,
             event_param: is_form_handler
                 .then(|| form_event_param(a.params.first()))
                 .flatten(),

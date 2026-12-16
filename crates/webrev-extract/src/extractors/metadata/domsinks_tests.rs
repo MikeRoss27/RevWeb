@@ -477,3 +477,6 @@ include!("domsinks/domsinks_tests_pr74.rs");
 
 // PR3 #76 unverified-caller coverage lives in the included file.
 include!("domsinks/domsinks_tests_pr76.rs");
+
+// PR3 #75 param-summary coverage lives in the included file.
+include!("domsinks/domsinks_tests_pr75.rs");

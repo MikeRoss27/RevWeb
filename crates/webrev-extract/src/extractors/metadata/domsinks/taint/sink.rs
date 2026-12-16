@@ -4,7 +4,9 @@
 use super::super::ast::{member_expr_path, member_prop_name, object_is_document, span_tuple};
 use super::super::sinks::{is_event_handler_attribute, nav_sink};
 use super::super::sources::Tier;
-use super::{is_navigation_assignment, receiver_is_jquery, SinkContext, Taint, TaintVisitor};
+use super::{
+    expanded_args, is_navigation_assignment, receiver_is_jquery, SinkContext, Taint, TaintVisitor,
+};
 use swc_core::common::Spanned;
 use swc_core::ecma::ast::{
     AssignExpr, AssignOp, AssignTarget, CallExpr, Callee, Expr, ExprOrSpread, Lit, MemberExpr,
@@ -197,12 +199,13 @@ impl TaintVisitor {
     /// Handle the sink logic of a call expression.
     pub(in super::super) fn call_sink(&mut self, call: &CallExpr) {
         if let Callee::Expr(callee) = &call.callee {
+            let args = expanded_args(&call.args);
             if let Some(function) = self
                 .resolve_callable(callee)
-                .filter(|_| call.args.iter().all(|arg| arg.spread.is_none()))
+                .filter(|_| args.iter().all(|arg| arg.spread.is_none()))
             {
                 for (index, suffix, sink, context) in function.sinks {
-                    let Some(arg) = call.args.get(index).filter(|arg| arg.spread.is_none()) else {
+                    let Some(arg) = args.get(index).filter(|arg| arg.spread.is_none()) else {
                         continue;
                     };
                     if let Some(taint) = self.classify(&arg.expr) {

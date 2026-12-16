@@ -91,9 +91,17 @@
 //! paths, computed dispatch on a known owner (`handlers[type](x)`,
 //! union with degraded confidence) and unique method names on unknown
 //! receivers, within one file and across explicit module imports.
+//! A parameter captured by an invoked nested closure (callback
+//! argument, `on*` handler, IIFE, inner binding called by name)
+//! counts as reaching that closure's sinks (PR3 #75), as does a
+//! parameter read through `arguments[i]` or passed through an
+//! array-literal spread call; a known local callable never falls
+//! back to unknown-call propagation, so a pure mutual-recursion
+//! cycle invents no return flow.
 //! Async summaries materialise on `await`/`.then`; generators, `this.*`
-//! state across methods, captured mutable outer state and unknown
-//! callbacks are not modeled, a renamed component parameter
+//! state across methods, captured mutable outer state, returned
+//! closures and callbacks that are only stored are not modeled, a
+//! renamed component parameter
 //! (`function Card(p)`) does not seed `component.prop`, and an
 //! unknown call's result is
 //! conservatively tainted when an argument is. Traced flows carry a

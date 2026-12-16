@@ -572,6 +572,91 @@ No independent human review has happened and no kappa value exists. The Step 5
 item stays unchecked: a second automated agent does not count as an independent
 reviewer, and the documented-scope interpretation still lacks a sampling frame.
 
+### PR3 entrypoint seeding complete: final external corpus v1 table (2026-12-16)
+
+PR3 seeded the entrypoints the frozen baseline missed, in order:
+form values (`form.value`, #72), DOM-element bindings (#73),
+JSX-gated component props (`component.prop`, #74), the
+unverified-caller tier (#76) and param-summary gap fixes (#75).
+The unverified-caller tier reports a top-level/exported function
+never called or referenced in its own file whose parameter reaches
+a sink as `function parameter (unverified caller) -> sink` at `Low`
+confidence. It is measured separately from verified flows and never
+pooled with them: `scripts/external_corpus.py report` now emits
+`by_source_verified`, `by_source_unverified` and `by_source_any`
+(the historical `by_source` key is the verified table), splitting
+on the exact origin label, not on confidence. #75 found TECH-4's
+registry already covered the acceptance shapes and closed the
+remaining gaps: closure-capture sinks inside invoked nested
+callbacks, `break`/`continue` invalidating a whole summary,
+array-literal spread calls, `arguments[i]` parameter reads, and a
+pure mutual-recursion cycle inventing a param-to-return flow.
+
+Final table, same corpus and runner as the frozen baseline
+(detector `3787a43`, archived `summary.json` before this run).
+"Pre-#76" is `main` at `876d640` (audit totale + #72/#73/#74
+merged), re-measured with the same method before the #76 change.
+
+| Corpus | Frozen baseline | Pre-#76 verified | Final verified | Final unverified | Final any |
+| --- | --- | --- | --- | --- | --- |
+| sak3y (124 pos / 126 neg) | TP65 FP1 FN59, prec .985, rec .524 | TP102 FP2 FN22, prec .981, rec .823 | TP102 FP2 FN22, prec .981, rec .823 | TP11 FP0 | TP113 FP2, prec .983, rec .911 |
+| GHSA pre-fix (15) | 1/15 | 4/15 | 4/15 | 1/15 (already verified-detected) | 4/15 |
+| GHSA fixed (15) | 1 detected | 4 detected | 4 detected | 0 | 4 detected |
+| pwnfunction (14) | 8/14 | 9/14 | 9/14 | 0/14 | 9/14 |
+| domdig (8 pos, sink-family credit) | 2/8 | 2/8 | 2/8 | 0/8 | 2/8 (8/8 any-flow, wrong sink family on 6) |
+| npm background (28 files) | 0 files, 0 flows | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| sak3y hard negatives (79) | FP1 | FP2 | FP2 | FP0 | FP2 |
+
+Against the epic's 85/124 sak3y ceiling, verified recall alone is
+102/124 (+17 over the ceiling) and verified+unverified is 113/124
+(+28). The unverified tier's 11 sak3y true positives are exactly
+the six lowercase non-JSX props functions #74 deliberately did not
+seed plus the five "function parameter (assumed untrusted)"
+snippets, at zero false positives on sak3y negatives, hard
+negatives and the npm background. #75's corpus delta is zero on
+every source: the sak3y snippets have no in-file call sites for
+summaries to verify (that is precisely the #76 tier), and the
+other corpora contain none of the gap shapes. Its value is
+verified-flow correctness on real call sites, pinned by unit
+tests, not corpus recall.
+
+The remaining 11 sak3y false negatives (any tier) are: six
+server-response flows (`fetch`/`$.getJSON` callbacks rendering
+response data — no browser-controlled source in the model), three
+URL-query flows into `img.src`/`iframe.src` (element `src`
+assignment is not a modeled navigation sink for those receivers),
+one unknown-helper return (`getParameterByName('q')` with no
+in-file definition) and one `$.get` fragment-load callback. The
+two verified false positives are guard shapes the detector does
+not model (`snippet_267` regex-allowlisted redirect,
+`snippet_268` same-origin `URL` check). GHSA recall stays 4/15:
+the remaining advisories dispatch through object methods,
+message-type tables and multi-file flows outside the intra-file
+model, as recorded in the cross-file handler entry above.
+domdig's sink-family credit stays 2/8 because the traced flow
+ends in `location.href` navigation on pages whose labelled sink
+is HTML/code; any-flow detection is 8/8.
+
+Paired performance check (release corpus runner, five alternating
+runs per side, same cache): per-file p95 29 ms at the pre-#76
+baseline vs 28 ms final; median wall 2.36 s vs 2.32 s; summed
+per-file time 2147 ms vs 2160 ms (+0.6%); peak RSS 28.4 MiB vs
+28.9 MiB (+1.5%). Both inside the +20% time / +25% RSS budgets.
+The first final build measured +25% wall and +28% RSS; the
+regression was allocation in the new scans and was fixed before
+this table was recorded (candidate-filtered reference scan,
+sink-shaped pre-check before cloning closure bodies, frame-based
+`arguments[i]` instead of per-function body scans, spread
+expansion without cloning when no spread is present).
+
+SWIPE diagnostic at the same final tree: TP15/FP0/FN1/TN13 with
+one inconclusive case. This was already the result at the
+pre-PR3 baseline (the heap model detects `swipe-testFields3-index`;
+only the cross-file classic-script helper
+`swipe-simpleDOMXSS1-index` remains missed), so the SWIPE floor
+was raised by removing `testFields3` from its known-miss set;
+no PR3 recall claim rests on it.
+
 ### Native paired performance measurement (2026-10-17)
 
 The final integrated candidate in

@@ -334,6 +334,40 @@ impl TaintVisitor {
         if let Some(taint) = self.property_taint(m) {
             return taint;
         }
+        // `arguments[i]` reads parameter `i` of the enclosing plain
+        // function (PR3 #75); arrows inherit it. A local binding
+        // named `arguments` shadows the implicit object.
+        if let Expr::Ident(id) = &*m.obj {
+            if id.sym.as_ref() == "arguments" && !self.is_bound("arguments") {
+                if let swc_core::ecma::ast::MemberProp::Computed(computed) = &m.prop {
+                    if let Expr::Lit(swc_core::ecma::ast::Lit::Num(num)) = &*computed.expr {
+                        if num.value >= 0.0 && num.value < 16.0 {
+                            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                            let index = num.value as usize;
+                            let plain = self.fn_frames.iter().rev().find_map(|frame| match &frame
+                                .arguments
+                            {
+                                super::ArgumentsKind::Plain {
+                                    origins,
+                                    unverified,
+                                } => Some((origins, *unverified)),
+                                super::ArgumentsKind::Inherited => None,
+                            });
+                            if let Some((origins, unverified)) = plain {
+                                return match origins.get(index) {
+                                    Some(Some(origin)) => Some(Taint::from_origin(origin.clone())),
+                                    _ if unverified => Some(Taint::from_origin(
+                                        super::UNVERIFIED_CALLER_ORIGIN.to_owned(),
+                                    )),
+                                    _ => None,
+                                };
+                            }
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
         // Recognizable form-value read (PR3 #72): `….value` on a DOM
         // lookup, a `document.forms` chain, a form-named binding's
         // field, or a form-event handler's `event.target`. The heap
