@@ -97,6 +97,8 @@ impl Visit for TaintVisitor {
         if let Expr::Ident(id) = &*update.arg {
             self.forget_callable(id.sym.as_ref());
             self.clear_var(id.sym.as_ref());
+            // `el++` yields a number, not the element (#73).
+            self.note_element_kind(id.sym.as_ref(), None);
         }
         update.visit_children_with(self);
     }
@@ -166,6 +168,20 @@ impl Visit for TaintVisitor {
                 if !seeds.is_empty() {
                     self.seeded_params.insert(span, seeds);
                 }
+                // IIFE handed an element/collection argument binds
+                // an element parameter, not taint (#73).
+                let element_seeds: Vec<(usize, super::ElemKind)> = call
+                    .args
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, arg)| arg.spread.is_none())
+                    .filter_map(|(index, arg)| {
+                        self.element_kind_of(&arg.expr).map(|kind| (index, kind))
+                    })
+                    .collect();
+                if !element_seeds.is_empty() {
+                    self.seeded_element_params.insert(span, element_seeds);
+                }
             }
         }
         self.seed_iteration_callback(call);
@@ -219,7 +235,14 @@ impl Visit for TaintVisitor {
             self.forget_callable(&name);
         }
         if let Pat::Ident(bi) = &decl.name {
-            let origin = decl.init.as_ref().and_then(|init| self.classify(init));
+            // An element binding carries no taint itself (#73).
+            let origin = decl.init.as_ref().and_then(|init| {
+                if self.element_kind_of(init).is_some() {
+                    None
+                } else {
+                    self.classify(init)
+                }
+            });
             self.scopes
                 .last_mut()
                 .expect("scope exists")
@@ -231,6 +254,11 @@ impl Visit for TaintVisitor {
                 self.record_literal_props(bi.id.sym.as_ref(), init);
                 self.note_regex_binding(bi.id.sym.as_ref(), init);
                 self.note_formdata_binding(bi.id.sym.as_ref(), init);
+                self.note_element_binding(bi.id.sym.as_ref(), init);
+            } else {
+                // `let el;` shadows any outer element binding until
+                // an assignment gives it a verdict (#73).
+                self.note_element_kind(bi.id.sym.as_ref(), None);
             }
         } else {
             for name in pat_bound_names(&decl.name) {
@@ -242,6 +270,39 @@ impl Visit for TaintVisitor {
             self.bind_pattern(&decl.name, decl.init.as_deref());
         }
         decl.visit_children_with(self);
+    }
+
+    /// `for (const el of document.querySelectorAll('input')) …`:
+    /// the loop binding is an element (PR3 #73), scoped to the loop.
+    /// Other iterables keep the generic traversal.
+    fn visit_for_of_stmt(&mut self, statement: &swc_core::ecma::ast::ForOfStmt) {
+        let kind = self.element_kind_of(&statement.right);
+        if !matches!(
+            kind,
+            Some(super::ElemKind::Collection | super::ElemKind::JQuery | super::ElemKind::Form)
+        ) {
+            statement.visit_children_with(self);
+            return;
+        }
+        statement.right.visit_with(self);
+        self.scopes.push(BTreeMap::new());
+        match &statement.left {
+            swc_core::ecma::ast::ForHead::VarDecl(var) => {
+                for decl in &var.decls {
+                    self.bind_pattern_element(&decl.name, super::ElemKind::Control);
+                }
+            }
+            swc_core::ecma::ast::ForHead::Pat(pat) => {
+                self.bind_pattern_element(pat, super::ElemKind::Control);
+            }
+            swc_core::ecma::ast::ForHead::UsingDecl(using) => {
+                for decl in &using.decls {
+                    self.bind_pattern_element(&decl.name, super::ElemKind::Control);
+                }
+            }
+        }
+        statement.body.visit_with(self);
+        self.scopes.pop();
     }
 
     fn visit_key_value_prop(&mut self, prop: &KeyValueProp) {

@@ -21,8 +21,9 @@
 //!   the wildcard/container taint is kept, so hostile or generated code
 //!   cannot blow up the state.
 
-use super::{Taint, TaintVisitor};
+use super::{ChainSegment, ElemKind, Taint, TaintVisitor, FORM_VALUE_ORIGIN};
 use crate::extractors::metadata::domsinks::ast::{fn_or_arrow_span, member_prop_name};
+use crate::extractors::metadata::domsinks::sources::Tier;
 use swc_core::ecma::ast::{
     AssignExpr, AssignOp, AssignTarget, CallExpr, Callee, Expr, Lit, MemberExpr, ObjectPatProp,
     Pat, Prop, PropName, PropOrSpread, SimpleAssignTarget,
@@ -137,7 +138,14 @@ impl TaintVisitor {
             .map(|scope| {
                 scope
                     .iter()
-                    .filter(|(key, _)| key.starts_with(&prefix))
+                    // Marker keys (`name\0\u{1}element` etc.) are
+                    // binding verdicts, not heap properties: copying
+                    // one through `record_prop` would taint the alias
+                    // container itself. Aliases re-derive their
+                    // markers in the `note_*_binding` calls.
+                    .filter(|(key, _)| {
+                        key.starts_with(&prefix) && !key[prefix.len()..].contains('\u{1}')
+                    })
                     .map(|(key, value)| (key[prefix.len()..].to_owned(), value.clone()))
                     .collect()
             })
@@ -223,16 +231,29 @@ impl TaintVisitor {
     /// `const {p: x} = obj`, `const [a] = arr`, `({a} = obj)`.
     /// Precise when the initializer is a literal or a tracked container;
     /// otherwise every binding inherits the initializer's taint.
+    /// Element bindings thread through too (PR3 #73):
+    /// `const {value} = el` binds the form value,
+    /// `const [el] = list` / `const {username} = form` bind elements,
+    /// and every bound name gets an element verdict (tombstone when
+    /// it is not an element) so destructuring overwrites invalidate.
     pub(super) fn bind_pattern(&mut self, pat: &Pat, init: Option<&Expr>) {
-        self.bind_pattern_at(pat, init, None, 0);
+        let elem = init.and_then(|expr| self.element_kind_of(expr));
+        self.bind_pattern_at(pat, init, None, elem, 0);
     }
 
-    #[allow(clippy::option_option)]
+    /// Bind a pattern whose value is a known element kind with no
+    /// initializer expression (iteration parameter, `for…of` binding).
+    pub(super) fn bind_pattern_element(&mut self, pat: &Pat, kind: ElemKind) {
+        self.bind_pattern_at(pat, None, Some(None), Some(kind), 0);
+    }
+
+    #[allow(clippy::option_option, clippy::too_many_lines)] // exhaustive pattern forms
     fn bind_pattern_at(
         &mut self,
         pat: &Pat,
         init: Option<&Expr>,
         known: Option<Option<Taint>>,
+        elem: Option<ElemKind>,
         depth: usize,
     ) {
         if depth > 16 {
@@ -240,87 +261,163 @@ impl TaintVisitor {
         }
         match pat {
             Pat::Ident(bi) => {
-                let taint = match known {
-                    Some(state) => state,
-                    None => init.and_then(|expr| self.classify(expr)),
+                let name = bi.id.sym.as_ref();
+                // An element binding is not taint, whatever the
+                // initializer's selector argument carried.
+                let taint = if elem.is_some() {
+                    None
+                } else {
+                    match known {
+                        Some(state) => state,
+                        None => init.and_then(|expr| self.classify(expr)),
+                    }
                 };
                 match taint {
-                    Some(taint) => self.insert_taint(bi.id.sym.to_string(), taint),
+                    Some(taint) => self.insert_taint(name.to_owned(), taint),
                     None => {
                         self.scopes
                             .last_mut()
                             .expect("scope exists")
-                            .insert(bi.id.sym.to_string(), None);
+                            .insert(name.to_owned(), None);
                     }
                 }
+                self.note_element_kind(name, elem);
                 if let Some(init) = init {
                     if let Expr::Ident(id) = init {
-                        self.copy_props(id.sym.as_ref(), bi.id.sym.as_ref());
+                        self.copy_props(id.sym.as_ref(), name);
                     }
-                    self.record_literal_props(bi.id.sym.as_ref(), init);
+                    self.record_literal_props(name, init);
                 }
             }
             Pat::Assign(assign) => {
                 // `const {p = 'fallback'} = obj`: the default only applies
                 // when the property is undefined; taint from either side.
+                // An element kind survives only if the default is also
+                // that element (or nullish): `const [el = {}] = []`
+                // may bind the data object.
+                let default_kind = self.element_kind_of(&assign.right);
+                let elem = match (elem, default_kind) {
+                    (Some(kind), Some(other)) => ElemKind::merge(Some(kind), Some(other)),
+                    (Some(kind), None) if super::is_nullish(&assign.right) => Some(kind),
+                    _ => None,
+                };
                 let from_init = match known {
                     Some(state) => state,
                     None => init.and_then(|expr| self.classify(expr)),
                 };
-                let merged = Taint::union_opt(from_init, self.classify(&assign.right));
-                self.bind_pattern_at(&assign.left, None, Some(merged), depth + 1);
+                let merged = if elem.is_some() {
+                    None
+                } else {
+                    Taint::union_opt(from_init, self.classify(&assign.right))
+                };
+                self.bind_pattern_at(&assign.left, None, Some(merged), elem, depth + 1);
             }
             Pat::Rest(rest) => {
                 let taint = match known {
                     Some(state) => state,
                     None => init.and_then(|expr| self.classify(expr)),
                 };
-                self.bind_pattern_at(&rest.arg, None, Some(taint), depth + 1);
+                self.bind_pattern_at(&rest.arg, None, Some(taint), elem, depth + 1);
             }
             Pat::Object(object) => {
                 for prop in &object.props {
                     match prop {
                         ObjectPatProp::KeyValue(kv) => {
                             let key = prop_name(&kv.key);
-                            let state =
-                                self.pattern_prop_state(init, known.as_ref(), key.as_deref());
-                            self.bind_pattern_at(&kv.value, None, Some(state), depth + 1);
-                        }
-                        ObjectPatProp::Assign(assign) => {
-                            let key = assign.key.id.sym.as_ref();
-                            let state = self.pattern_prop_state(init, known.as_ref(), Some(key));
-                            let default = assign
-                                .value
-                                .as_deref()
-                                .and_then(|value| self.classify(value));
-                            let merged = Taint::union_opt(state, default);
+                            let (state, child_elem) =
+                                self.pattern_child(init, known.as_ref(), elem, key.as_deref());
                             self.bind_pattern_at(
-                                &Pat::Ident(assign.key.clone()),
+                                &kv.value,
                                 None,
-                                Some(merged),
+                                Some(state),
+                                child_elem,
                                 depth + 1,
                             );
                         }
+                        ObjectPatProp::Assign(assign) => {
+                            let key = assign.key.id.sym.as_ref();
+                            let (state, child_elem) =
+                                self.pattern_child(init, known.as_ref(), elem, Some(key));
+                            // Route through the Assign-pattern arm so a
+                            // default value adjusts kind/taint alike.
+                            let pat = match &assign.value {
+                                Some(default) => Pat::Assign(swc_core::ecma::ast::AssignPat {
+                                    span: assign.span,
+                                    left: Box::new(Pat::Ident(assign.key.clone())),
+                                    right: default.clone(),
+                                }),
+                                None => Pat::Ident(assign.key.clone()),
+                            };
+                            self.bind_pattern_at(&pat, None, Some(state), child_elem, depth + 1);
+                        }
                         ObjectPatProp::Rest(rest) => {
+                            // Object rest is a plain copy, not an
+                            // element/collection binding.
                             let taint = match known.clone() {
                                 Some(state) => state,
                                 None => init.and_then(|expr| self.classify(expr)),
                             };
-                            self.bind_pattern_at(&rest.arg, None, Some(taint), depth + 1);
+                            self.bind_pattern_at(&rest.arg, None, Some(taint), None, depth + 1);
                         }
                     }
                 }
             }
             Pat::Array(array) => {
-                for (index, elem) in array.elems.iter().enumerate() {
-                    let Some(elem) = elem else { continue };
-                    let state =
-                        self.pattern_prop_state(init, known.as_ref(), Some(&index.to_string()));
-                    self.bind_pattern_at(elem, None, Some(state), depth + 1);
+                for (index, elem_pat) in array.elems.iter().enumerate() {
+                    let Some(elem_pat) = elem_pat else { continue };
+                    let is_rest = matches!(elem_pat, Pat::Rest(_));
+                    let child_elem = match (elem, is_rest) {
+                        (Some(ElemKind::Collection | ElemKind::JQuery | ElemKind::Form), true) => {
+                            Some(ElemKind::Collection)
+                        }
+                        (Some(ElemKind::Collection | ElemKind::JQuery | ElemKind::Form), false) => {
+                            Some(ElemKind::Control)
+                        }
+                        _ => None,
+                    };
+                    let state = if child_elem.is_some() {
+                        None
+                    } else {
+                        self.pattern_prop_state(init, known.as_ref(), Some(&index.to_string()))
+                    };
+                    self.bind_pattern_at(elem_pat, None, Some(state), child_elem, depth + 1);
                 }
             }
             Pat::Expr(_) | Pat::Invalid(_) => {}
         }
+    }
+
+    /// State and element kind of one object-destructured property.
+    /// `const {value} = el` is the form-value read itself;
+    /// `const {username} = form` binds the field element;
+    /// `const {elements} = form` binds the collection.
+    #[allow(clippy::option_option)]
+    fn pattern_child(
+        &self,
+        init: Option<&Expr>,
+        known: Option<&Option<Taint>>,
+        elem: Option<ElemKind>,
+        key: Option<&str>,
+    ) -> (Option<Taint>, Option<ElemKind>) {
+        if let (Some(ElemKind::Control), Some("value")) = (elem, key) {
+            return (
+                Some(Taint::direct(
+                    FORM_VALUE_ORIGIN.to_owned(),
+                    Tier::Conditional,
+                )),
+                None,
+            );
+        }
+        let child_elem = match (elem, key) {
+            (Some(kind), Some(key)) => {
+                Self::element_segment_kind(kind, &ChainSegment::Prop(key.to_owned()))
+            }
+            _ => None,
+        };
+        if child_elem.is_some() {
+            return (None, child_elem);
+        }
+        (self.pattern_prop_state(init, known, key), None)
     }
 
     /// State of one destructured property: exact literal/recorded state if
@@ -544,12 +641,25 @@ impl TaintVisitor {
             }
             None
         });
-        let Some(taint) = taint else {
-            return;
-        };
         if let Some(callback) = call.args.first().filter(|arg| arg.spread.is_none()) {
             if let Some(span) = fn_or_arrow_span(&callback.expr) {
-                self.seeded_params.insert(span, vec![(0, taint)]);
+                if let Some(taint) = taint {
+                    self.seeded_params.insert(span, vec![(0, taint)]);
+                }
+                // Iteration over an element collection (PR3 #73):
+                // `document.querySelectorAll('input').forEach(el =>
+                // sink(el.value))` binds an element, not taint.
+                // Promise methods are excluded: their parameter is
+                // the resolved value.
+                if !matches!(prop.as_str(), "then" | "catch")
+                    && matches!(
+                        self.element_kind_of(&m.obj),
+                        Some(ElemKind::Collection | ElemKind::JQuery)
+                    )
+                {
+                    self.seeded_element_params
+                        .insert(span, vec![(0, ElemKind::Control)]);
+                }
             }
         }
     }

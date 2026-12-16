@@ -5,7 +5,7 @@ use super::{
 use crate::extractors::metadata::domsinks::ast::{
     assigned_identifiers, live_arms, member_path, pat_bound_names, pat_ident_name, span_tuple,
 };
-use crate::extractors::metadata::domsinks::taint::Taint;
+use crate::extractors::metadata::domsinks::taint::{ElemKind, Taint};
 use swc_core::common::Spanned;
 use swc_core::ecma::ast::{
     ArrowFunctionBody, AssignTarget, Class, ClassMember, DefaultDecl, Function, Lit, MethodKind,
@@ -669,9 +669,10 @@ fn summary_of(raw: &Raw, helpers: &CallableRegistry, depth: usize) -> Option<Imp
             helpers.spans.extend(inner_registry.spans);
         }
     }
-    let (visitor, returned) = analyze_body(raw, &helpers)?;
+    let (visitor, returned, returned_element) = analyze_body(raw, &helpers)?;
     let mut summary = ImportedFunction {
         is_async: raw.is_async,
+        returns_element: returned_element.flatten(),
         ..ImportedFunction::default()
     };
     if let Some(taint) = returned {
@@ -680,7 +681,13 @@ fn summary_of(raw: &Raw, helpers: &CallableRegistry, depth: usize) -> Option<Imp
             let marker = format!("\0module-parameter-{index}");
             if let Some(suffix) = taint.origin.strip_prefix(&marker) {
                 if suffix.is_empty() || suffix.starts_with(" -> ") {
-                    param_flow = Some((index, suffix.to_owned(), taint.html_safe, taint.nav_safe));
+                    param_flow = Some((
+                        index,
+                        suffix.to_owned(),
+                        taint.html_safe,
+                        taint.nav_safe,
+                        taint.attr_safe,
+                    ));
                 }
             }
         }
@@ -689,6 +696,7 @@ fn summary_of(raw: &Raw, helpers: &CallableRegistry, depth: usize) -> Option<Imp
             None if !taint.origin.contains('\0') => {
                 summary.returns = Some(taint.origin);
                 summary.returns_html_safe = taint.html_safe;
+                summary.returns_attr_safe = taint.attr_safe;
                 summary.returns_nav_safe = taint.nav_safe;
             }
             None => {}
@@ -716,7 +724,11 @@ fn summary_of(raw: &Raw, helpers: &CallableRegistry, depth: usize) -> Option<Imp
     Some(summary)
 }
 
-fn analyze_body(raw: &Raw, helpers: &CallableRegistry) -> Option<(TaintVisitor, Option<Taint>)> {
+#[allow(clippy::option_option, clippy::too_many_lines)] // three-state return verdict
+fn analyze_body(
+    raw: &Raw,
+    helpers: &CallableRegistry,
+) -> Option<(TaintVisitor, Option<Taint>, Option<Option<ElemKind>>)> {
     let mut visitor = TaintVisitor::new();
     visitor.module_calls_only = true;
     // Helpers are visible except the callable itself (recursion is
@@ -753,10 +765,14 @@ fn analyze_body(raw: &Raw, helpers: &CallableRegistry) -> Option<(TaintVisitor, 
         }
     }
     let mut returned = None;
+    // Outer `None` = no return seen yet; inner = that return's
+    // element kind verdict (PR3 #73 helper returning an element).
+    let mut returned_element: Option<Option<ElemKind>> = None;
     match &raw.body {
         Body::Expr(expr) => {
             expr.visit_with(&mut visitor);
             returned = visitor.classify(expr);
+            returned_element = Some(visitor.element_kind_of(expr));
         }
         Body::Block(stmts) => {
             let last = stmts.len().saturating_sub(1);
@@ -765,22 +781,29 @@ fn analyze_body(raw: &Raw, helpers: &CallableRegistry) -> Option<(TaintVisitor, 
                 if matches!(statement, Stmt::Return(_)) && index != last {
                     return None;
                 }
-                apply_statement(&mut visitor, statement, &mut returned)?;
+                apply_statement(
+                    &mut visitor,
+                    statement,
+                    &mut returned,
+                    &mut returned_element,
+                )?;
             }
         }
     }
     if visitor.traces.len() > 32 {
         return None;
     }
-    Some((visitor, returned))
+    Some((visitor, returned, returned_element))
 }
 
 /// Apply one statement of a summarized function body. `None` makes the
 /// whole summary unavailable (unmodeled control flow).
+#[allow(clippy::option_option, clippy::too_many_lines)] // exhaustive statement forms
 fn apply_statement(
     visitor: &mut TaintVisitor,
     statement: &Stmt,
     returned: &mut Option<Taint>,
+    returned_element: &mut Option<Option<ElemKind>>,
 ) -> Option<()> {
     match statement {
         Stmt::Decl(Decl::Var(var)) => {
@@ -805,31 +828,69 @@ fn apply_statement(
             if returned.is_none() {
                 *returned = ret.arg.as_deref().and_then(|expr| visitor.classify(expr));
             }
+            let kind = ret
+                .arg
+                .as_deref()
+                .and_then(|expr| visitor.element_kind_of(expr));
+            *returned_element = Some(match *returned_element {
+                None => kind,
+                Some(previous) => ElemKind::merge(previous, kind),
+            });
         }
         Stmt::Block(block) => {
             for inner in &block.stmts {
-                apply_statement(visitor, inner, returned)?;
+                apply_statement(visitor, inner, returned, returned_element)?;
             }
         }
         Stmt::If(branches) => {
-            merge_arms(visitor, live_arms(branches).into_iter().collect(), returned)?;
+            merge_arms(
+                visitor,
+                live_arms(branches).into_iter().collect(),
+                returned,
+                returned_element,
+            )?;
         }
         // A loop body may run zero or more times; one pass with a may-taint merge
         // against the skipped path is enough for a flat taint map.
         Stmt::For(looped) => {
-            merge_arms(visitor, vec![Some(&*looped.body), None], returned)?;
+            merge_arms(
+                visitor,
+                vec![Some(&*looped.body), None],
+                returned,
+                returned_element,
+            )?;
         }
         Stmt::While(looped) => {
-            merge_arms(visitor, vec![Some(&*looped.body), None], returned)?;
+            merge_arms(
+                visitor,
+                vec![Some(&*looped.body), None],
+                returned,
+                returned_element,
+            )?;
         }
         Stmt::DoWhile(looped) => {
-            merge_arms(visitor, vec![Some(&*looped.body), None], returned)?;
+            merge_arms(
+                visitor,
+                vec![Some(&*looped.body), None],
+                returned,
+                returned_element,
+            )?;
         }
         Stmt::ForIn(looped) => {
-            merge_arms(visitor, vec![Some(&*looped.body), None], returned)?;
+            merge_arms(
+                visitor,
+                vec![Some(&*looped.body), None],
+                returned,
+                returned_element,
+            )?;
         }
         Stmt::ForOf(looped) => {
-            merge_arms(visitor, vec![Some(&*looped.body), None], returned)?;
+            merge_arms(
+                visitor,
+                vec![Some(&*looped.body), None],
+                returned,
+                returned_element,
+            )?;
         }
         Stmt::Try(try_stmt) => {
             // Block arms are applied statement-wise via a may-taint
@@ -844,10 +905,11 @@ fn apply_statement(
                         .map(|handler| handler.body.stmts.as_slice()),
                 ],
                 returned,
+                returned_element,
             )?;
             if let Some(finalizer) = &try_stmt.finalizer {
                 for inner in &finalizer.stmts {
-                    apply_statement(visitor, inner, returned)?;
+                    apply_statement(visitor, inner, returned, returned_element)?;
                 }
             }
         }
@@ -858,9 +920,11 @@ fn apply_statement(
                 .map(|case| Some(case.cons.as_slice()))
                 .chain([None])
                 .collect();
-            merge_block_arms(visitor, &arms, returned)?;
+            merge_block_arms(visitor, &arms, returned, returned_element)?;
         }
-        Stmt::Labeled(labeled) => apply_statement(visitor, &labeled.body, returned)?,
+        Stmt::Labeled(labeled) => {
+            apply_statement(visitor, &labeled.body, returned, returned_element)?;
+        }
         _ => return None,
     }
     Some(())
@@ -869,17 +933,19 @@ fn apply_statement(
 /// May-taint merge over statement arms: a binding tainted before the
 /// construct or in any arm stays tainted, and the first tainted
 /// `return` wins.
+#[allow(clippy::option_option)]
 fn merge_arms(
     visitor: &mut TaintVisitor,
     arms: Vec<Option<&Stmt>>,
     returned: &mut Option<Taint>,
+    returned_element: &mut Option<Option<ElemKind>>,
 ) -> Option<()> {
     let base = visitor.scopes.last()?.clone();
     let mut merged = base.clone();
     for arm in arms {
         *visitor.scopes.last_mut()? = base.clone();
         if let Some(arm) = arm {
-            apply_statement(visitor, arm, returned)?;
+            apply_statement(visitor, arm, returned, returned_element)?;
         }
         for (name, origin) in visitor.scopes.last()? {
             let slot = merged.entry(name.clone()).or_insert(None);
@@ -892,10 +958,12 @@ fn merge_arms(
     Some(())
 }
 
+#[allow(clippy::option_option)]
 fn merge_block_arms(
     visitor: &mut TaintVisitor,
     arms: &[Option<&[Stmt]>],
     returned: &mut Option<Taint>,
+    returned_element: &mut Option<Option<ElemKind>>,
 ) -> Option<()> {
     let base = visitor.scopes.last()?.clone();
     let mut merged = base.clone();
@@ -903,7 +971,7 @@ fn merge_block_arms(
         *visitor.scopes.last_mut()? = base.clone();
         if let Some(stmts) = arm {
             for stmt in *stmts {
-                apply_statement(visitor, stmt, returned)?;
+                apply_statement(visitor, stmt, returned, returned_element)?;
             }
         }
         for (name, origin) in visitor.scopes.last()? {
