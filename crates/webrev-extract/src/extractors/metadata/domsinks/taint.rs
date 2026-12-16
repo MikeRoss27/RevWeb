@@ -5,6 +5,7 @@
 //! scope/callable state in [`state`], DOM-element bindings in
 //! [`element`] and origin-guard helpers in [`origin`].
 
+pub(super) mod arguments;
 mod call;
 mod classify;
 mod component;
@@ -14,7 +15,7 @@ mod heap;
 mod origin;
 mod sink;
 mod state;
-mod unverified;
+pub(super) mod unverified;
 mod visit;
 
 use element::is_nullish;
@@ -269,6 +270,39 @@ fn is_form_event_name(name: &str) -> bool {
         .any(|token| FORM_EVENTS.contains(&token.split('.').next().unwrap_or(token)))
 }
 
+/// Positional arguments with array-literal spreads spliced in
+/// (PR3 #75): `show(...[a, b])` passes `a`/`b` at positions 0/1,
+/// so summary sink/return resolution sees them. A non-literal
+/// spread stays a spread argument and summary resolution declines,
+/// as before.
+pub(super) fn expanded_args(
+    args: &[swc_core::ecma::ast::ExprOrSpread],
+) -> std::borrow::Cow<'_, [swc_core::ecma::ast::ExprOrSpread]> {
+    if !args
+        .iter()
+        .any(|arg| arg.spread.is_some() && matches!(&*arg.expr, Expr::Array(_)))
+    {
+        return std::borrow::Cow::Borrowed(args);
+    }
+    let mut out = Vec::with_capacity(args.len());
+    for arg in args {
+        if arg.spread.is_some() {
+            if let Expr::Array(array) = &*arg.expr {
+                if array
+                    .elems
+                    .iter()
+                    .all(|elem| elem.as_ref().is_some_and(|elem| elem.spread.is_none()))
+                {
+                    out.extend(array.elems.iter().flatten().cloned());
+                    continue;
+                }
+            }
+        }
+        out.push(arg.clone());
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// String literal argument at `index`, if present and not spread.
 fn string_arg(call: &CallExpr, index: usize) -> Option<String> {
     let arg = call.args.get(index).filter(|arg| arg.spread.is_none())?;
@@ -434,8 +468,23 @@ impl ImportedFunction {
 /// itself is the control. Lets `event.target.value` resolve lexically
 /// without seeding a shadowed inner parameter, and `this.<field>.value`
 /// seed only where `this` is the handled form.
+/// How `arguments` resolves in one frame (PR3 #75/#76): arrows
+/// inherit the enclosing plain function; a plain frame carries the
+/// taint origin per parameter index, and whether undeclared
+/// positions are caller-supplied (unverified-caller candidate).
+#[derive(Clone)]
+pub(super) enum ArgumentsKind {
+    Inherited,
+    Plain {
+        origins: Vec<Option<String>>,
+        unverified: bool,
+    },
+}
+
+#[derive(Clone)]
 pub(super) struct FnFrame {
     pub(super) bound: Vec<String>,
+    pub(super) arguments: ArgumentsKind,
     pub(super) event_param: Option<(String, bool)>,
     pub(super) is_form_handler: bool,
     /// `this` is a component instance here (PR3 #74), so

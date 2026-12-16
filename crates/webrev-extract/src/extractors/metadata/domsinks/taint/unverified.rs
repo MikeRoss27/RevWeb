@@ -323,13 +323,24 @@ fn collect(module: &Module) -> Collected {
 /// candidate.
 #[derive(Default)]
 struct Uses {
+    /// Candidate keys worth recording; every other reference in a
+    /// large bundle is ignored without allocating.
+    keys: BTreeSet<String>,
     references: Vec<(String, (usize, usize))>,
     overwrites: Vec<(String, (usize, usize))>,
 }
 
 impl Uses {
     fn reference(&mut self, name: &str, span: (usize, usize)) {
-        self.references.push((name.to_owned(), span));
+        if self.keys.contains(name) {
+            self.references.push((name.to_owned(), span));
+        }
+    }
+
+    fn overwrite(&mut self, name: String, span: (usize, usize)) {
+        if self.keys.contains(&name) {
+            self.overwrites.push((name, span));
+        }
     }
 
     /// Visit an exported object literal (`module.exports = { render }`,
@@ -372,8 +383,10 @@ impl Visit for Uses {
     fn visit_private_name(&mut self, _: &swc_core::ecma::ast::PrivateName) {}
 
     fn visit_member_expr(&mut self, member: &swc_core::ecma::ast::MemberExpr) {
-        if let Some(path) = member_expr_path(member) {
-            self.reference(&path, span_tuple(member.span()));
+        if self.keys.iter().any(|key| key.contains('.')) {
+            if let Some(path) = member_expr_path(member) {
+                self.reference(&path, span_tuple(member.span()));
+            }
         }
         member.obj.visit_with(self);
         if let swc_core::ecma::ast::MemberProp::Computed(computed) = &member.prop {
@@ -434,12 +447,11 @@ impl Visit for Uses {
         // computed parts of the target are references.
         match &assign.left {
             AssignTarget::Simple(SimpleAssignTarget::Ident(bi)) => {
-                self.overwrites
-                    .push((bi.id.sym.to_string(), span_tuple(assign.span())));
+                self.overwrite(bi.id.sym.to_string(), span_tuple(assign.span()));
             }
             AssignTarget::Simple(SimpleAssignTarget::Member(member)) => {
                 if let Some(path) = member_expr_path(member) {
-                    self.overwrites.push((path, span_tuple(assign.span())));
+                    self.overwrite(path, span_tuple(assign.span()));
                 }
                 member.obj.visit_with(self);
                 if let swc_core::ecma::ast::MemberProp::Computed(computed) = &member.prop {
@@ -448,7 +460,7 @@ impl Visit for Uses {
             }
             _ => {
                 for name in assigned_identifiers(&assign.left) {
-                    self.overwrites.push((name, span_tuple(assign.span())));
+                    self.overwrite(name, span_tuple(assign.span()));
                 }
                 assign.left.visit_with(self);
             }
@@ -468,7 +480,7 @@ impl Visit for Uses {
 
     fn visit_update_expr(&mut self, update: &UpdateExpr) {
         if let Some(path) = member_path(&update.arg) {
-            self.overwrites.push((path, span_tuple(update.span())));
+            self.overwrite(path, span_tuple(update.span()));
         }
         update.arg.visit_with(self);
     }
@@ -476,7 +488,7 @@ impl Visit for Uses {
     fn visit_unary_expr(&mut self, unary: &swc_core::ecma::ast::UnaryExpr) {
         if unary.op == UnaryOp::Delete {
             if let Some(path) = member_path(&unary.arg) {
-                self.overwrites.push((path, span_tuple(unary.span())));
+                self.overwrite(path, span_tuple(unary.span()));
                 return;
             }
         }
@@ -494,7 +506,14 @@ impl TaintVisitor {
     /// them, wherever they are declared.
     pub(in super::super) fn prescan_unverified(&mut self, module: &Module) {
         let collected = collect(module);
-        let mut uses = Uses::default();
+        let mut uses = Uses {
+            keys: collected
+                .candidates
+                .iter()
+                .filter_map(|candidate| candidate.key.clone())
+                .collect(),
+            ..Uses::default()
+        };
         module.visit_with(&mut uses);
         let mut definitions: BTreeMap<&str, usize> = BTreeMap::new();
         for candidate in &collected.candidates {

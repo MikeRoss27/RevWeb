@@ -14,11 +14,60 @@ use crate::extractors::metadata::domsinks::taint::{ElemKind, Taint};
 use swc_core::ecma::ast::{AssignTarget, Function, SimpleAssignTarget};
 use swc_core::ecma::visit::Visit;
 
+mod capture;
+
 /// Summary of one callable. `depth` 0 also summarizes callables
 /// declared inside the body; those do not nest further. A body that
 /// analyzes cleanly yields an (possibly empty) summary — the verdict
 /// that its result is clean; a body with unmodeled statements yields
 /// none, leaving callers on generic propagation.
+/// Declared parameters plus any `arguments[i]` positions the body
+/// reads directly (PR3 #75): `function show() { sink(arguments[0]) }`
+/// still summarizes as parameter 0 reaching the sink.
+fn effective_arity(raw: &Raw) -> usize {
+    raw.params.len().max(raw.arguments_arity).min(16)
+}
+
+fn merge_inner_helpers(raw: &Raw, helpers: &mut CallableRegistry) {
+    let Body::Block(stmts) = &raw.body else {
+        return;
+    };
+    let mut inner = Collected::default();
+    collect_stmts(stmts, &mut inner, 0);
+    let inner_raw: Vec<&Raw> = inner
+        .raw
+        .iter()
+        .filter(|candidate| candidate.key != raw.key && !excluded(&candidate.key, &inner))
+        .take(MAX_INNER_CALLABLES)
+        .collect();
+    // Two passes so inner helpers can call each other.
+    let mut inner_summaries: BTreeMap<String, ImportedFunction> = BTreeMap::new();
+    for _ in 0..2 {
+        let mut merged = helpers.clone();
+        for (key, function) in &inner_summaries {
+            merged.functions.insert(key.clone(), function.clone());
+        }
+        let mut next = BTreeMap::new();
+        for candidate in &inner_raw {
+            if let Some(summary) = summary_of(candidate, &merged, 1) {
+                next.insert(candidate.key.clone(), summary);
+            }
+        }
+        if next == inner_summaries {
+            break;
+        }
+        inner_summaries = next;
+    }
+    for (key, function) in inner_summaries {
+        helpers.functions.insert(key, function);
+    }
+    // Inner object/class methods join dispatch/method maps.
+    let inner_registry = build_registry(&helpers.functions, &BTreeMap::new(), &inner);
+    helpers.dispatch.extend(inner_registry.dispatch);
+    helpers.methods.extend(inner_registry.methods);
+    helpers.spans.extend(inner_registry.spans);
+}
+
 pub(super) fn summary_of(
     raw: &Raw,
     helpers: &CallableRegistry,
@@ -34,44 +83,15 @@ pub(super) fn summary_of(
     }
     let mut helpers = helpers.clone();
     if depth == 0 {
-        if let Body::Block(stmts) = &raw.body {
-            let mut inner = Collected::default();
-            collect_stmts(stmts, &mut inner, 0);
-            let inner_raw: Vec<&Raw> = inner
-                .raw
-                .iter()
-                .filter(|candidate| candidate.key != raw.key && !excluded(&candidate.key, &inner))
-                .take(MAX_INNER_CALLABLES)
-                .collect();
-            // Two passes so inner helpers can call each other.
-            let mut inner_summaries: BTreeMap<String, ImportedFunction> = BTreeMap::new();
-            for _ in 0..2 {
-                let mut merged = helpers.clone();
-                for (key, function) in &inner_summaries {
-                    merged.functions.insert(key.clone(), function.clone());
-                }
-                let mut next = BTreeMap::new();
-                for candidate in &inner_raw {
-                    if let Some(summary) = summary_of(candidate, &merged, 1) {
-                        next.insert(candidate.key.clone(), summary);
-                    }
-                }
-                if next == inner_summaries {
-                    break;
-                }
-                inner_summaries = next;
-            }
-            for (key, function) in inner_summaries {
-                helpers.functions.insert(key, function);
-            }
-            // Inner object/class methods join dispatch/method maps.
-            let inner_registry = build_registry(&helpers.functions, &BTreeMap::new(), &inner);
-            helpers.dispatch.extend(inner_registry.dispatch);
-            helpers.methods.extend(inner_registry.methods);
-            helpers.spans.extend(inner_registry.spans);
-        }
+        merge_inner_helpers(raw, &mut helpers);
     }
-    let (visitor, returned, returned_element) = analyze_body(raw, &helpers)?;
+    let (mut visitor, returned, returned_element) = analyze_body(raw, &helpers)?;
+    // Closure-capture flows (PR3 #75): an invoked nested callback
+    // sinking a captured parameter is a param-to-sink flow of this
+    // callable, exactly like a direct sink in its body.
+    let mut capture_helpers = helpers.clone();
+    capture_helpers.functions.remove(&raw.key);
+    capture::append_capture_traces(raw, &capture_helpers, &mut visitor);
     let mut summary = ImportedFunction {
         is_async: raw.is_async,
         returns_element: returned_element.flatten(),
@@ -79,7 +99,7 @@ pub(super) fn summary_of(
     };
     if let Some(taint) = returned {
         let mut param_flow = None;
-        for index in 0..raw.params.len() {
+        for index in 0..effective_arity(raw) {
             let marker = format!("\0module-parameter-{index}");
             if let Some(suffix) = taint.origin.strip_prefix(&marker) {
                 if suffix.is_empty() || suffix.starts_with(" -> ") {
@@ -111,7 +131,7 @@ pub(super) fn summary_of(
         else {
             continue;
         };
-        for index in 0..raw.params.len() {
+        for index in 0..effective_arity(raw) {
             let marker = format!("\0module-parameter-{index}");
             if let Some(suffix) = origin.strip_prefix(&marker) {
                 if suffix.is_empty() || suffix.starts_with(" -> ") {
@@ -125,11 +145,36 @@ pub(super) fn summary_of(
     }
     Some(summary)
 }
-#[allow(clippy::option_option, clippy::too_many_lines)] // three-state return verdict
-fn analyze_body(
-    raw: &Raw,
-    helpers: &CallableRegistry,
-) -> Option<(TaintVisitor, Option<Taint>, Option<Option<ElemKind>>)> {
+fn summary_frame(raw: &Raw) -> crate::extractors::metadata::domsinks::taint::FnFrame {
+    use crate::extractors::metadata::domsinks::taint::{ArgumentsKind, FnFrame};
+    let shadowed = raw.params.iter().any(|param| {
+        pat_bound_names(param)
+            .iter()
+            .any(|name| name == "arguments")
+    });
+    FnFrame {
+        bound: raw
+            .params
+            .iter()
+            .flat_map(|param| pat_bound_names(param))
+            .collect(),
+        arguments: if shadowed {
+            ArgumentsKind::Inherited
+        } else {
+            ArgumentsKind::Plain {
+                origins: (0..effective_arity(raw))
+                    .map(|index| Some(format!("\0module-parameter-{index}")))
+                    .collect(),
+                unverified: false,
+            }
+        },
+        event_param: None,
+        is_form_handler: false,
+        this_is_component: false,
+    }
+}
+
+fn prepare_visitor(raw: &Raw, helpers: &CallableRegistry) -> Option<TaintVisitor> {
     let mut visitor = TaintVisitor::new();
     visitor.module_calls_only = true;
     // Helpers are visible except the callable itself (recursion is
@@ -165,6 +210,16 @@ fn analyze_body(
             }
         }
     }
+    Some(visitor)
+}
+
+#[allow(clippy::option_option)] // outer None = no return seen yet
+fn analyze_body(
+    raw: &Raw,
+    helpers: &CallableRegistry,
+) -> Option<(TaintVisitor, Option<Taint>, Option<Option<ElemKind>>)> {
+    let mut visitor = prepare_visitor(raw, helpers)?;
+    visitor.fn_frames.push(summary_frame(raw));
     let mut returned = None;
     // Outer `None` = no return seen yet; inner = that return's
     // element kind verdict (PR3 #73 helper returning an element).
@@ -220,6 +275,10 @@ fn apply_statement(
         Stmt::Expr(_) | Stmt::Empty(_) | Stmt::Throw(_) | Stmt::Decl(Decl::Class(_)) => {
             statement.visit_with(visitor);
         }
+        // Control transfer inside a loop/switch arm (PR3 #75): the
+        // arm merge already models may-execution, so `break` /
+        // `continue` must not make the whole summary unavailable.
+        Stmt::Break(_) | Stmt::Continue(_) => {}
         // Helper declarations are summarized separately; a name that
         // collides with a reserved global is not.
         Stmt::Decl(Decl::Fn(function)) if !RESERVED.contains(&function.ident.sym.as_ref()) => {

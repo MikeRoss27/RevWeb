@@ -11,8 +11,8 @@ use super::super::sources::{
 };
 use super::origin::{regex_is_html_safe, replace_neutralizes_chars};
 use super::{
-    is_formdata_like_name, receiver_is_jquery, ElemKind, Taint, TaintVisitor, FORM_VALUE_ORIGIN,
-    REQUIRED_ESCAPED,
+    expanded_args, is_formdata_like_name, receiver_is_jquery, ElemKind, Taint, TaintVisitor,
+    FORM_VALUE_ORIGIN, REQUIRED_ESCAPED,
 };
 use std::collections::BTreeSet;
 use swc_core::ecma::ast::{CallExpr, Callee, Expr, ExprOrSpread, NewExpr, OptChainBase};
@@ -153,7 +153,10 @@ impl TaintVisitor {
         // sanitizes cleans the result and a param→return flow carries
         // the argument. Recognised sanitizer/encoder paths keep
         // priority over a same-named local summary.
-        if call.args.iter().all(|arg| arg.spread.is_none()) {
+        if expanded_args(&call.args)
+            .iter()
+            .all(|arg| arg.spread.is_none())
+        {
             let sanitizer_path = match &**callee {
                 Expr::Member(m) => member_expr_path(m).is_some_and(|path| {
                     SANITIZER_PATHS.contains(&path.as_str())
@@ -171,6 +174,19 @@ impl TaintVisitor {
                         return None;
                     }
                     return self.summary_return_taint(&function, &call.args, depth);
+                }
+                // Known local callable with no (or an unavailable)
+                // summary: its body was analyzed, so unknown-call
+                // propagation must not invent a return flow — a
+                // pure mutual-recursion cycle has no base case and
+                // returns nothing (PR3 #75).
+                let callee_path = match &**callee {
+                    Expr::Ident(id) => Some(id.sym.to_string()),
+                    Expr::Member(m) => member_expr_path(m),
+                    _ => None,
+                };
+                if callee_path.is_some_and(|path| self.registry_keys.contains(&path)) {
+                    return None;
                 }
             }
         }
@@ -327,7 +343,7 @@ impl TaintVisitor {
                 ) =>
             {
                 let transformation = member_prop_name(m).unwrap_or_else(|| "method".into());
-                call.args
+                expanded_args(&call.args)
                     .iter()
                     .filter(|arg| arg.spread.is_none())
                     .filter_map(|arg| self.classify_depth(&arg.expr, depth + 1))
@@ -452,7 +468,8 @@ impl TaintVisitor {
         if depth > crate::js_parse::MAX_AST_DEPTH {
             return None;
         }
-        args.iter()
+        expanded_args(args)
+            .iter()
             .filter(|a| a.spread.is_none())
             .find_map(|a| self.classify_depth(&a.expr, depth + 1))
     }

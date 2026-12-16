@@ -5,6 +5,7 @@ use super::{Body, Collected, Raw, MAX_OBJECT_PROPS};
 use crate::extractors::metadata::domsinks::ast::{
     assigned_identifiers, member_path, pat_ident_name, span_tuple,
 };
+use crate::extractors::metadata::domsinks::taint::arguments::arguments_arity;
 use swc_core::common::Spanned;
 use swc_core::ecma::ast::{
     ArrowFunctionBody, AssignTarget, Class, ClassMember, DefaultDecl, Function, Lit, MethodKind,
@@ -28,6 +29,10 @@ fn fn_raw(key: String, function: &Function) -> Raw<'_> {
     Raw {
         key,
         params: function.params.iter().map(|param| &param.pat).collect(),
+        arguments_arity: function
+            .body
+            .as_ref()
+            .map_or(0, |body| arguments_arity(&body.stmts)),
         body: Body::Block(
             function
                 .body
@@ -51,6 +56,10 @@ fn collect_class<'a>(key: &str, class: &'a Class, out: &mut Collected<'a>) {
             ClassMember::Constructor(constructor) => {
                 out.define(Raw {
                     key: key.to_owned(),
+                    arguments_arity: constructor
+                        .body
+                        .as_ref()
+                        .map_or(0, |body| arguments_arity(&body.stmts)),
                     params: constructor
                         .params
                         .iter()
@@ -91,6 +100,7 @@ fn collect_value<'a>(key: &str, expr: &'a Expr, out: &mut Collected<'a>, depth: 
         Expr::Fn(fn_expr) => out.define(fn_raw(key.to_owned(), &fn_expr.function)),
         Expr::Arrow(arrow) => out.define(Raw {
             key: key.to_owned(),
+            arguments_arity: 0,
             params: arrow.params.iter().collect(),
             body: match &*arrow.body {
                 ArrowFunctionBody::FunctionBody(block) => Body::Block(&block.stmts),
