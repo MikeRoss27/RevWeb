@@ -14,9 +14,12 @@ mod sink;
 mod state;
 mod visit;
 
+use super::ast::member_prop_name;
 use super::sources::{tier_of_origin, Tier};
 use std::collections::{BTreeMap, BTreeSet};
-use swc_core::ecma::ast::{BinaryOp, Callee, Expr, ExprOrSpread, Lit, MemberExpr};
+use swc_core::ecma::ast::{
+    BinaryOp, CallExpr, Callee, Expr, ExprOrSpread, Lit, MemberExpr, OptChainBase,
+};
 use webrev_core::Confidence;
 
 /// A value found to carry taint.
@@ -215,6 +218,96 @@ fn receiver_is_jquery(expr: &Expr) -> bool {
     }
 }
 
+/// Origin label for every form-value source (PR3 #72). The tier is
+/// `Conditional` (see `sources::tier_of_origin`), so a traced flow is
+/// `Medium` even when the sink argument is the source expression itself.
+const FORM_VALUE_ORIGIN: &str = "form.value";
+
+/// Events whose handler parameter's `target` is the form/control the
+/// user just edited, so `event.target.value` is a form value.
+const FORM_EVENTS: &[&str] = &["submit", "input", "change"];
+
+/// Does an event-name string name a form event? jQuery allows several
+/// space-separated and namespaced names (`'submit.app input'`).
+fn is_form_event_name(name: &str) -> bool {
+    name.split_whitespace()
+        .any(|token| FORM_EVENTS.contains(&token.split('.').next().unwrap_or(token)))
+}
+
+/// String literal argument at `index`, if present and not spread.
+fn string_arg(call: &CallExpr, index: usize) -> Option<String> {
+    let arg = call.args.get(index).filter(|arg| arg.spread.is_none())?;
+    match &*arg.expr {
+        Expr::Lit(Lit::Str(s)) => Some(s.value.to_string_lossy().into_owned()),
+        _ => None,
+    }
+}
+
+/// Does this identifier name look like a form element binding (`form`,
+/// `loginForm`, `my_form`, `formEl`)? A camel/snake boundary is required
+/// so unrelated names that merely end in the letters (`platform`) or
+/// contain them (`format`) do not qualify.
+fn is_form_like_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("form")
+        || name.ends_with("Form")
+        || name.ends_with("_form")
+        || (name.starts_with("form")
+            && name[4..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase() || c == '_'))
+}
+
+/// Does this identifier name look like a `FormData` binding (`formData`,
+/// `loginFormData`, `form_data`)? Same boundary discipline as
+/// [`is_form_like_name`]: a bare `data` never qualifies.
+fn is_formdata_like_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("formdata")
+        || name.ends_with("FormData")
+        || name.ends_with("_form_data")
+        || (name.starts_with("formData")
+            && name[8..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase() || c == '_'))
+}
+
+/// One segment of a flattened member chain: a named property or a
+/// computed access (`forms[0]`, `elements[name]`).
+#[derive(PartialEq, Eq)]
+enum ChainSegment {
+    Prop(String),
+    Computed,
+}
+
+/// Flatten `a.b[c].d` into its root expression and segments, or `None`
+/// when the chain is rooted in a call/exotic expression.
+fn member_chain(expr: &Expr) -> Option<(&Expr, Vec<ChainSegment>)> {
+    match expr {
+        Expr::Paren(p) => member_chain(&p.expr),
+        Expr::Member(m) => {
+            let (root, mut segments) = member_chain(&m.obj)?;
+            segments.push(match member_prop_name(m) {
+                Some(name) => ChainSegment::Prop(name),
+                None => ChainSegment::Computed,
+            });
+            Some((root, segments))
+        }
+        Expr::OptChain(chain) => match &*chain.base {
+            OptChainBase::Member(m) => {
+                let (root, mut segments) = member_chain(&m.obj)?;
+                segments.push(match member_prop_name(m) {
+                    Some(name) => ChainSegment::Prop(name),
+                    None => ChainSegment::Computed,
+                });
+                Some((root, segments))
+            }
+            OptChainBase::Call(_) => None,
+        },
+        _ => Some((expr, Vec::new())),
+    }
+}
+
 /// The two HTML metacharacters that actually enable tag/attribute injection.
 /// A hand-rolled entity-encoding `.replace()` chain is only treated as
 /// taint-breaking once it covers *both* of these — escaping `&` alone (or
@@ -345,6 +438,18 @@ impl ImportedFunction {
     }
 }
 
+/// One enclosing function: its bound parameter names plus, for a
+/// form-event handler, its event parameter `(name, is_target)` —
+/// `is_target` when destructured as `({target}) => …`, so the binding
+/// itself is the control. Lets `event.target.value` resolve lexically
+/// without seeding a shadowed inner parameter, and `this.<field>.value`
+/// seed only where `this` is the handled form.
+pub(super) struct FnFrame {
+    pub(super) bound: Vec<String>,
+    pub(super) event_param: Option<(String, bool)>,
+    pub(super) is_form_handler: bool,
+}
+
 pub(super) struct TaintVisitor {
     pub(super) imported_functions: BTreeMap<String, ImportedFunction>,
     /// Dispatch unions by owner path (TECH-4): `handlers[type](x)`
@@ -367,6 +472,11 @@ pub(super) struct TaintVisitor {
     /// Byte-range spans of function/arrow literals that are `message` handlers,
     /// so their first parameter can be seeded as tainted.
     pub(super) handler_spans: BTreeSet<(usize, usize)>,
+    /// Byte-range spans of `submit`/`input`/`change` handler literals,
+    /// so `event.target.value` inside them seeds as `form.value` (#72).
+    pub(super) form_handler_spans: BTreeSet<(usize, usize)>,
+    /// Enclosing function frames (see [`FnFrame`]).
+    pub(super) fn_frames: Vec<FnFrame>,
     /// Function/arrow spans whose first parameter is seeded with a known
     /// taint (iteration/promise callbacks on a tainted receiver).
     pub(super) seeded_params: BTreeMap<(usize, usize), Vec<(usize, Taint)>>,
