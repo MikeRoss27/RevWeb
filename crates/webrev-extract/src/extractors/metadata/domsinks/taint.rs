@@ -2,11 +2,12 @@
 //! Intra-procedural taint tracker state and flow rules; the AST traversal
 //! lives in [`visit`], expression/call classification in [`classify`] and
 //! [`call`], sink handling in [`sink`], handler seeding in [`handlers`],
-//! scope/callable state in [`state`] and origin-guard helpers in
-//! [`origin`].
+//! scope/callable state in [`state`], DOM-element bindings in
+//! [`element`] and origin-guard helpers in [`origin`].
 
 mod call;
 mod classify;
+mod element;
 mod handlers;
 mod heap;
 mod origin;
@@ -14,12 +15,13 @@ mod sink;
 mod state;
 mod visit;
 
+use element::is_nullish;
+pub(super) use element::ElemKind;
+
 use super::ast::member_prop_name;
 use super::sources::{tier_of_origin, Tier};
 use std::collections::{BTreeMap, BTreeSet};
-use swc_core::ecma::ast::{
-    BinaryOp, CallExpr, Callee, Expr, ExprOrSpread, Lit, MemberExpr, OptChainBase,
-};
+use swc_core::ecma::ast::{BinaryOp, CallExpr, Callee, Expr, Lit, MemberExpr, OptChainBase};
 use webrev_core::Confidence;
 
 /// A value found to carry taint.
@@ -41,6 +43,12 @@ pub(super) struct Taint {
     pub(super) direct: bool,
     pub(super) tier: Tier,
     pub(super) html_safe: bool,
+    /// The encoding also neutralises quotes, so the value is safe
+    /// interpolated inside a quoted HTML attribute
+    /// (`placeholder="${v}"`). Encoding/stripping only `<`/`>` is
+    /// `html_safe` for element content but not `attr_safe`: a quote
+    /// in the value breaks out of the attribute.
+    pub(super) attr_safe: bool,
     /// The value's scheme/path prefix is fixed by a literal
     /// (`'/redirect?to=' + tainted`, `` `/u/${tainted}` ``), so it cannot
     /// become a `javascript:`/`data:` navigation even though the tail is
@@ -62,6 +70,7 @@ impl Taint {
             direct: false,
             tier,
             html_safe: false,
+            attr_safe: false,
             nav_safe: false,
             ambiguous: false,
         }
@@ -73,6 +82,7 @@ impl Taint {
             direct: true,
             tier,
             html_safe: false,
+            attr_safe: false,
             nav_safe: false,
             ambiguous: false,
         }
@@ -104,6 +114,7 @@ impl Taint {
             direct: false,
             tier: self.tier.max(other.tier),
             html_safe: self.html_safe && other.html_safe,
+            attr_safe: self.attr_safe && other.attr_safe,
             nav_safe: self.nav_safe && other.nav_safe,
             ambiguous: self.ambiguous || other.ambiguous,
         }
@@ -314,62 +325,6 @@ fn member_chain(expr: &Expr) -> Option<(&Expr, Vec<ChainSegment>)> {
 /// quotes alone) still lets `<script>` through, so it must not clear taint.
 const REQUIRED_ESCAPED: [char; 2] = ['<', '>'];
 
-/// If `pattern` is a one-character literal or a single-flag-`g` one-character
-/// regex matching an HTML metacharacter, and `replacement` is the matching
-/// HTML entity, return that character. Used to recognise one link of a
-/// `s.replace(/</g, '&lt;').replace(/>/g, '&gt;')`-style sanitizing chain
-/// without mistaking an arbitrary, unrelated `.replace()` call for one.
-fn replace_escapes_char(args: &[ExprOrSpread]) -> Option<char> {
-    let [pattern, replacement] = args else {
-        return None;
-    };
-    if pattern.spread.is_some() || replacement.spread.is_some() {
-        return None;
-    }
-    let target = match &*pattern.expr {
-        Expr::Lit(Lit::Str(s)) => single_char(&s.value.to_string_lossy()),
-        Expr::Lit(Lit::Regex(r)) if r.flags.as_ref().contains('g') => {
-            single_char_regex_source(r.exp.as_ref())
-        }
-        _ => None,
-    }?;
-    if !"&<>\"'".contains(target) {
-        return None;
-    }
-    let Expr::Lit(Lit::Str(replacement)) = &*replacement.expr else {
-        return None;
-    };
-    let entities: &[&str] = match target {
-        '&' => &["&amp;"],
-        '<' => &["&lt;"],
-        '>' => &["&gt;"],
-        '"' => &["&quot;"],
-        '\'' => &["&#39;", "&apos;"],
-        _ => return None,
-    };
-    let replacement = replacement.value.to_string_lossy();
-    entities
-        .iter()
-        .any(|entity| replacement.eq_ignore_ascii_case(entity))
-        .then_some(target)
-}
-
-/// A string that is exactly one character.
-fn single_char(value: &str) -> Option<char> {
-    let mut chars = value.chars();
-    let only = chars.next()?;
-    chars.next().is_none().then_some(only)
-}
-
-/// A regex source that matches exactly one (optionally backslash-escaped)
-/// character, e.g. `&`, `<` or `\<`.
-fn single_char_regex_source(source: &str) -> Option<char> {
-    match source.chars().collect::<Vec<_>>().as_slice() {
-        [c] | ['\\', c] => Some(*c),
-        _ => None,
-    }
-}
-
 /// Intra-procedural taint tracker. Scopes are a stack of
 /// `variable name -> taint origin`; `message` handler parameters are seeded as
 /// tainted on scope entry.
@@ -381,9 +336,13 @@ pub(super) struct ImportedFunction {
     /// suffix (` -> slice`), and the contextual safety flags the
     /// returned value carries. Substituted with the caller's argument
     /// taint at the call site.
-    pub(super) param_returns: Vec<(usize, String, bool, bool)>,
+    pub(super) param_returns: Vec<(usize, String, bool, bool, bool)>,
     /// Contextual safety of the source-based return value.
     pub(super) returns_html_safe: bool,
+    pub(super) returns_attr_safe: bool,
+    /// The callable returns a DOM element/collection (PR3 #73):
+    /// `const i = getInput(); i.value` seeds through the binding.
+    pub(super) returns_element: Option<ElemKind>,
     pub(super) returns_nav_safe: bool,
     /// Parameter index, transformations, sink label and sink context.
     pub(super) sinks: Vec<(usize, String, String, SinkContext)>,
@@ -416,8 +375,15 @@ impl ImportedFunction {
             if union.returns.is_none() {
                 union.returns = other.returns;
                 union.returns_html_safe = other.returns_html_safe;
+                union.returns_attr_safe = other.returns_attr_safe;
                 union.returns_nav_safe = other.returns_nav_safe;
             }
+            // May-element union: one arm returning an element is
+            // enough for the dispatch result to be a candidate.
+            union.returns_element = match (union.returns_element, other.returns_element) {
+                (Some(a), Some(b)) => ElemKind::merge(Some(a), Some(b)),
+                (a, b) => a.or(b),
+            };
             for flow in other.param_returns {
                 if !union.param_returns.contains(&flow) {
                     union.param_returns.push(flow);
@@ -480,6 +446,10 @@ pub(super) struct TaintVisitor {
     /// Function/arrow spans whose first parameter is seeded with a known
     /// taint (iteration/promise callbacks on a tainted receiver).
     pub(super) seeded_params: BTreeMap<(usize, usize), Vec<(usize, Taint)>>,
+    /// Function/arrow spans whose parameter at the given index is a
+    /// tracked DOM element (PR3 #73): iteration callbacks over an
+    /// element collection and IIFEs handed an element argument.
+    pub(super) seeded_element_params: BTreeMap<(usize, usize), Vec<(usize, ElemKind)>>,
     /// Whether any heap property state has been recorded (gates the
     /// container-taint scan in `lookup_container`).
     pub(super) heap_used: bool,

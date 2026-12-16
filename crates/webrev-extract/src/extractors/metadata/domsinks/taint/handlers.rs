@@ -39,13 +39,22 @@ impl TaintVisitor {
         span: (usize, usize),
         params: &[swc_core::ecma::ast::Pat],
     ) {
-        let Some(seeds) = self.seeded_params.get(&span).cloned() else {
-            return;
-        };
-        for (index, taint) in seeds {
-            if let Some(pat) = params.get(index) {
-                for name in super::super::ast::pat_bound_names(pat) {
-                    self.insert_taint(name, taint.clone());
+        if let Some(seeds) = self.seeded_params.get(&span).cloned() {
+            for (index, taint) in seeds {
+                if let Some(pat) = params.get(index) {
+                    for name in super::super::ast::pat_bound_names(pat) {
+                        self.insert_taint(name, taint.clone());
+                    }
+                }
+            }
+        }
+        // Element parameters (PR3 #73): iteration callbacks over a
+        // collection and IIFEs handed an element. The parameter is
+        // an element binding, not taint.
+        if let Some(seeds) = self.seeded_element_params.get(&span).cloned() {
+            for (index, kind) in seeds {
+                if let Some(pat) = params.get(index) {
+                    self.bind_pattern_element(pat, kind);
                 }
             }
         }
