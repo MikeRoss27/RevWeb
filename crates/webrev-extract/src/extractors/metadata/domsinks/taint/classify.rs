@@ -2,9 +2,12 @@
 //! an expression carries attacker-controlled text.
 
 use super::super::ast::{member_expr_path, member_prop_name};
-use super::super::sources::known_source;
+use super::super::sources::{known_source, Tier};
 use super::origin::regex_literal_source;
-use super::{literal_prefix, nav_prefix_is_fixed, Taint, TaintVisitor};
+use super::{
+    is_form_like_name, literal_prefix, member_chain, nav_prefix_is_fixed, ChainSegment, Taint,
+    TaintVisitor, FORM_VALUE_ORIGIN,
+};
 use swc_core::ecma::ast::{
     AssignExpr, AssignOp, AssignTarget, BinaryOp, CallExpr, Callee, Expr, MemberExpr, OptChainBase,
     SimpleAssignTarget,
@@ -270,7 +273,158 @@ impl TaintVisitor {
         if let Some(taint) = self.property_taint(m) {
             return taint;
         }
+        // Recognizable form-value read (PR3 #72): `….value` on a DOM
+        // lookup, a `document.forms` chain, a form-named binding's
+        // field, or a form-event handler's `event.target`. The heap
+        // verdict above wins first, so a known-clean recorded field
+        // on a form-named data object stays clean. A generic
+        // `config.value` matches none of the shapes and falls through.
+        if member_prop_name(m).as_deref() == Some("value") && self.is_form_value_member(m) {
+            return Some(Taint::direct(
+                FORM_VALUE_ORIGIN.to_owned(),
+                Tier::Conditional,
+            ));
+        }
         self.classify_depth(&m.obj, depth + 1).map(Taint::laundered)
+    }
+
+    /// Is `name` the event parameter of an enclosing form-event
+    /// handler (`is_target` = destructured `({target})`), unshadowed
+    /// by any inner function's parameters?
+    fn form_event_param(&self, name: &str) -> Option<bool> {
+        for (index, frame) in self.fn_frames.iter().enumerate().rev() {
+            if let Some((param, is_target)) = &frame.event_param {
+                if param == name {
+                    let shadowed = self.fn_frames[index + 1..]
+                        .iter()
+                        .any(|frame| frame.bound.iter().any(|b| b == name));
+                    return (!shadowed).then_some(*is_target);
+                }
+            }
+        }
+        None
+    }
+
+    /// Recognizable form-value member shapes (PR3 #72); `m` is the
+    /// `.value` access itself. Intermediate element variables
+    /// (`const i = document.querySelector('input'); i.value`) are
+    /// deliberately not matched here — that is issue #73.
+    fn is_form_value_member(&self, m: &MemberExpr) -> bool {
+        let obj = match &*m.obj {
+            Expr::Paren(p) => &*p.expr,
+            other => other,
+        };
+        // `document.getElementById(…).value`,
+        // `document.querySelector(…).value`.
+        if matches!(
+            self.document_call_method(obj).as_deref(),
+            Some("getElementById" | "querySelector")
+        ) {
+            return true;
+        }
+        // Indexed collection / jQuery element access:
+        // `document.querySelectorAll(…)[i].value` (and the
+        // `getElementsBy*` family), `$(sel)[0].value`.
+        if let Expr::Member(indexed) = obj {
+            if member_prop_name(indexed).is_none() {
+                if matches!(
+                    self.document_call_method(&indexed.obj).as_deref(),
+                    Some(
+                        "querySelectorAll"
+                            | "getElementsByName"
+                            | "getElementsByClassName"
+                            | "getElementsByTagName"
+                    )
+                ) {
+                    return true;
+                }
+                if let Expr::Call(call) = &*indexed.obj {
+                    if let Callee::Expr(callee) = &call.callee {
+                        if matches!(&**callee, Expr::Ident(id) if matches!(id.sym.as_ref(), "$" | "jQuery"))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        if let Expr::Call(call) = obj {
+            // `document.querySelectorAll(…).item(i).value`.
+            if let Callee::Expr(callee) = &call.callee {
+                if let Expr::Member(item) = &**callee {
+                    if member_prop_name(item).as_deref() == Some("item")
+                        && matches!(
+                            self.document_call_method(&item.obj).as_deref(),
+                            Some(
+                                "querySelectorAll"
+                                    | "getElementsByName"
+                                    | "getElementsByClassName"
+                                    | "getElementsByTagName"
+                            )
+                        )
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        let Some((root, segments)) = member_chain(obj) else {
+            return false;
+        };
+        match root {
+            Expr::Ident(id) => {
+                let name = id.sym.as_ref();
+                // `document.forms[…].elements[…].value`,
+                // `document.forms.myForm.input.value`: at least a form
+                // and a field segment past `forms` (a bare
+                // `document.forms.myForm.value` is the form element).
+                if self.is_document_global(root)
+                    && segments.len() >= 3
+                    && segments[0] == ChainSegment::Prop("forms".to_owned())
+                {
+                    return true;
+                }
+                if matches!(name, "window" | "self")
+                    && !self.is_bound(name)
+                    && segments.len() >= 4
+                    && segments[0] == ChainSegment::Prop("document".to_owned())
+                    && segments[1] == ChainSegment::Prop("forms".to_owned())
+                {
+                    return true;
+                }
+                // `event.target.value` inside a submit/input/change
+                // handler, or `target.value` destructured from it.
+                if segments == [ChainSegment::Prop("target".to_owned())]
+                    && self.form_event_param(name) == Some(false)
+                {
+                    return true;
+                }
+                if segments.is_empty() && self.form_event_param(name) == Some(true) {
+                    return true;
+                }
+                // `form.<field>.value`, `loginForm.elements[0].value`:
+                // a form-named binding plus at least a field segment
+                // (bare `form.value` / `form.elements.value` are the
+                // form/collection itself, not a field read).
+                is_form_like_name(name)
+                    && !segments.is_empty()
+                    && segments != [ChainSegment::Prop("elements".to_owned())]
+            }
+            // `this.form.<field>.value`, or `this.<field>.value`
+            // inside a form-event handler where `this` is the form
+            // (`form.onsubmit = function () { … this.username.value }`).
+            Expr::This(_) => {
+                (segments.len() >= 2
+                    && matches!(&segments[0], ChainSegment::Prop(prop) if is_form_like_name(prop)))
+                    || (!segments.is_empty()
+                        && segments != [ChainSegment::Prop("elements".to_owned())]
+                        && self
+                            .fn_frames
+                            .last()
+                            .is_some_and(|frame| frame.is_form_handler))
+            }
+            _ => false,
+        }
     }
 
     /// Value taint of an assignment expression (see `Expr::Assign` above).

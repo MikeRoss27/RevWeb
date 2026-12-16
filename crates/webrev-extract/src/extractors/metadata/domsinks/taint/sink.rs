@@ -157,6 +157,7 @@ impl TaintVisitor {
                 }
                 self.record_literal_props(&name, &assign.right);
                 self.note_regex_binding(&name, &assign.right);
+                self.note_formdata_binding(&name, &assign.right);
             }
             // `x += tainted` / `x ||= tainted` union with the previous
             // value: they must never *erase* existing taint, and they add

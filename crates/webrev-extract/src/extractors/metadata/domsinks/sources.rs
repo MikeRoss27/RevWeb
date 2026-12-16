@@ -7,7 +7,9 @@
 /// (`location.*`, `postMessage` data): a traced flow is a concrete DOM-XSS
 /// candidate. `Conditional` sources need a prior write the attacker may or
 /// may not control (web storage, cookies, `window.name`, referrer, history
-/// state): the flow is real but its exploitability depends on that write, so
+/// state) or a form field's current value (`form.value`, PR3 #72: the
+/// same-page user typed it, so form-to-`innerHTML` is often self-XSS):
+/// the flow is real but its exploitability depends on that write, so
 /// it is reported one confidence notch lower and tagged in the finding.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Tier {
@@ -33,7 +35,7 @@ pub(super) fn tier_of_origin(origin: &str) -> Tier {
     let head = origin.split(" -> ").next().unwrap_or(origin);
     match head {
         "document.cookie" | "document.referrer" | "window.name" | "localStorage"
-        | "sessionStorage" | "history.state" => Tier::Conditional,
+        | "sessionStorage" | "history.state" | "form.value" => Tier::Conditional,
         _ if head.starts_with("localStorage") || head.starts_with("sessionStorage") => {
             Tier::Conditional
         }
@@ -64,6 +66,12 @@ pub(super) const TAINT_SOURCE_HINTS: &[&str] = &[
     // global-object prefix (for example, `addEventListener(...)`).
     "message",
     ".data",
+    // Form-value sources (PR3 #72): `….value` reads, `formData.get(…)`,
+    // jQuery `$(…).val()`. `document` above already covers the
+    // `document.getElementById/querySelector/forms` shapes.
+    ".value",
+    "formdata",
+    ".val(",
 ];
 
 /// Plain pass-through calls: taint and its context flags are preserved.

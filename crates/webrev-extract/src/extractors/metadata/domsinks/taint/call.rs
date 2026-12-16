@@ -6,15 +6,89 @@ use super::super::sinks::{
     NON_STRING_PLAIN_CALLS, NON_STRING_RESULT_CALLS, SIDE_EFFECT_METHOD_CALLS,
 };
 use super::super::sources::{
-    DECODER_CALLS, HTML_ENCODER_CALLS, HTML_ENCODER_PATHS, SANITIZER_CALLS, SANITIZER_PATHS,
+    Tier, DECODER_CALLS, HTML_ENCODER_CALLS, HTML_ENCODER_PATHS, SANITIZER_CALLS, SANITIZER_PATHS,
     TAINT_PRESERVING_CALLS,
 };
 use super::origin::regex_is_html_safe;
-use super::{replace_escapes_char, Taint, TaintVisitor, REQUIRED_ESCAPED};
+use super::{
+    is_formdata_like_name, receiver_is_jquery, replace_escapes_char, Taint, TaintVisitor,
+    FORM_VALUE_ORIGIN, REQUIRED_ESCAPED,
+};
 use std::collections::BTreeSet;
 use swc_core::ecma::ast::{CallExpr, Callee, Expr, ExprOrSpread, NewExpr, OptChainBase};
 
 impl TaintVisitor {
+    /// Is this expression a `new FormData(…)` construction (global
+    /// unshadowed, or `window.FormData`)?
+    fn is_new_formdata(&self, expr: &Expr) -> bool {
+        let Expr::New(new_expr) = expr else {
+            return false;
+        };
+        match &*new_expr.callee {
+            Expr::Ident(id) => id.sym.as_ref() == "FormData" && !self.is_bound("FormData"),
+            Expr::Member(m) => {
+                member_prop_name(m).as_deref() == Some("FormData")
+                    && matches!(
+                        super::super::ast::member_path(&m.obj).as_deref(),
+                        Some("window" | "self")
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// Is this `.get(…)` receiver recognizably a `FormData`: a fresh
+    /// construction, a binding tracked from one, or a FormData-named
+    /// binding (parameter/import from elsewhere)?
+    fn is_formdata_receiver(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Paren(p) => self.is_formdata_receiver(&p.expr),
+            Expr::Ident(id) => match self.formdata_binding_state(id.sym.as_ref()) {
+                // A tracked binding verdict wins over the name: a
+                // `formData` known to hold a `Map` must not seed.
+                Some(holds) => holds,
+                None => is_formdata_like_name(id.sym.as_ref()),
+            },
+            other => self.is_new_formdata(other),
+        }
+    }
+
+    /// Remember whether `name` currently holds a `FormData` (marker
+    /// key in the scope map, like the regex binding; a tombstone
+    /// `None` records a known non-FormData value so an outer marker
+    /// cannot leak past a reassignment or shadowing parameter).
+    pub(in super::super) fn note_formdata_binding(&mut self, name: &str, expr: &Expr) {
+        let holds = self.is_new_formdata(expr)
+            || matches!(expr, Expr::Ident(id) if self.is_tracked_formdata(id.sym.as_ref()));
+        let key = format!("{name}\0\u{1}formdata");
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(
+                key,
+                holds.then(|| Taint::from_origin("formdata".to_owned())),
+            );
+        }
+    }
+
+    /// Tracked `FormData` state of a binding: `Some(true)` holds one,
+    /// `Some(false)` is known to hold something else, `None` is
+    /// untracked or shadowed by a parameter (name heuristic applies).
+    fn formdata_binding_state(&self, name: &str) -> Option<bool> {
+        let key = format!("{name}\0\u{1}formdata");
+        for scope in self.scopes.iter().rev() {
+            if let Some(state) = scope.get(&key) {
+                return Some(state.is_some());
+            }
+            if scope.contains_key(name) {
+                return None;
+            }
+        }
+        None
+    }
+
+    fn is_tracked_formdata(&self, name: &str) -> bool {
+        self.formdata_binding_state(name) == Some(true)
+    }
+
     #[allow(clippy::too_many_lines)] // exhaustive callee-form match
     pub(in super::super) fn classify_call(&self, call: &CallExpr, depth: usize) -> Option<Taint> {
         let Callee::Expr(callee) = &call.callee else {
@@ -34,6 +108,34 @@ impl TaintVisitor {
                 return self.classify_call(&member_call, depth + 1);
             }
             return None;
+        }
+        // Form-value calls (PR3 #72) before summary resolution, so a
+        // same-named user method cannot steal the shape: jQuery
+        // `$(sel).val()` getter (a setter argument is a write, not a
+        // source) and `FormData.get(name)`/`getAll(name)` on a fresh
+        // `new FormData(…)`, a tracked binding, or a FormData-named
+        // binding. A generic `data.get(name)` / `widget.val()` does
+        // not match.
+        if let Expr::Member(m) = &**callee {
+            match member_prop_name(m).as_deref() {
+                Some("val") if call.args.is_empty() && receiver_is_jquery(&m.obj) => {
+                    return Some(Taint::direct(
+                        FORM_VALUE_ORIGIN.to_owned(),
+                        Tier::Conditional,
+                    ));
+                }
+                Some("get" | "getAll")
+                    if call.args.len() == 1
+                        && call.args[0].spread.is_none()
+                        && self.is_formdata_receiver(&m.obj) =>
+                {
+                    return Some(Taint::direct(
+                        FORM_VALUE_ORIGIN.to_owned(),
+                        Tier::Conditional,
+                    ));
+                }
+                _ => {}
+            }
         }
         // Summarized callable (TECH-4 registry): its return verdict
         // replaces generic unknown-call propagation, so a callee that

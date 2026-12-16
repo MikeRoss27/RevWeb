@@ -3,9 +3,9 @@
 
 use super::super::ast::{member_expr_path, member_prop_name};
 use super::super::sinks::{NON_STRING_RESULT_CALLS, SIDE_EFFECT_METHOD_CALLS};
-use super::{ImportedFunction, Taint, TaintVisitor};
+use super::{member_chain, ChainSegment, ImportedFunction, Taint, TaintVisitor};
 use std::collections::{BTreeMap, BTreeSet};
-use swc_core::ecma::ast::{Expr, ExprOrSpread};
+use swc_core::ecma::ast::{Callee, Expr, ExprOrSpread};
 
 impl TaintVisitor {
     pub(in super::super) fn new() -> Self {
@@ -19,6 +19,8 @@ impl TaintVisitor {
             module_calls_only: false,
             linked_trace_locations: BTreeMap::new(),
             handler_spans: BTreeSet::new(),
+            form_handler_spans: BTreeSet::new(),
+            fn_frames: Vec::new(),
             seeded_params: BTreeMap::new(),
             heap_used: false,
             traces: Vec::new(),
@@ -36,6 +38,48 @@ impl TaintVisitor {
     /// before this check matters.)
     pub(in super::super) fn is_bound(&self, name: &str) -> bool {
         self.scopes.iter().any(|scope| scope.contains_key(name))
+    }
+
+    /// Is this expression the `document` global (optionally `window.`/
+    /// `self.`-prefixed), unshadowed?
+    pub(super) fn is_document_global(&self, expr: &Expr) -> bool {
+        match member_chain(expr) {
+            Some((Expr::Ident(id), segments)) => {
+                let name = id.sym.as_ref();
+                if self.is_bound(name) {
+                    return false;
+                }
+                match segments.as_slice() {
+                    [] => name == "document",
+                    [ChainSegment::Prop(prop)] => {
+                        matches!(name, "window" | "self") && prop == "document"
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// `document.<method>(...)` call shape, returning the method name.
+    pub(super) fn document_call_method(&self, expr: &Expr) -> Option<String> {
+        let Expr::Call(call) = expr else {
+            return None;
+        };
+        let Callee::Expr(callee) = &call.callee else {
+            return None;
+        };
+        let Expr::Member(m) = &**callee else {
+            return None;
+        };
+        if call.args.is_empty() || call.args.iter().any(|arg| arg.spread.is_some()) {
+            return None;
+        }
+        if self.is_document_global(&m.obj) {
+            member_prop_name(m)
+        } else {
+            None
+        }
     }
 
     pub(in super::super) fn lookup(&self, name: &str) -> Option<Taint> {

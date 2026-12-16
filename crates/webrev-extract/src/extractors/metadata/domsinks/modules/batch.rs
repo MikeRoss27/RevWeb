@@ -100,8 +100,10 @@ impl DomSinkExtractor {
             if imports.is_empty() {
                 continue;
             }
+            visitor.prescan_message_handlers(module.module);
             module.module.visit_with(&mut visitor);
             let mut local = TaintVisitor::new();
+            local.prescan_message_handlers(module.module);
             module.module.visit_with(&mut local);
             let local_traces: BTreeSet<_> =
                 local.traces.into_iter().map(|(value, _)| value).collect();
