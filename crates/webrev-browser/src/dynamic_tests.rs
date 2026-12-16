@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 use webrev_core::{FindingKind, OpsecConfig};
 
 #[path = "dynamic/test_fixture.rs"]
@@ -28,6 +29,12 @@ fn browser_scope_filters_subresources_and_redirects() {
         &scope,
         "https://user@example.com/x"
     ));
+    // WHATWG spellings: backslash authority and numeric-IP loopback.
+    assert!(!browser_request_allowed(
+        &scope,
+        r"https://evil.example\@example.com/x"
+    ));
+    assert!(!browser_request_allowed(&scope, "http://2130706433/x"));
 
     let cidr_excluded = Scope::new(vec!["example.com".into()], vec!["192.0.2.7".into()]);
     assert!(
@@ -420,177 +427,5 @@ async fn native_input_controls_are_clicked_or_refused_like_buttons() {
     );
 }
 
-#[tokio::test]
-#[ignore = "requires a local Chromium/Chrome installation"]
-async fn active_interaction_covers_every_control_across_passes_without_repeats() {
-    // More buttons than MAX_CLICKS_PER_PASS (10): proves the active-interaction
-    // driver advances past the first pass's worth of controls instead of
-    // re-clicking the same ones every pass for the whole dwell while the rest
-    // are never reached.
-    let fixture = LocalBrowserFixture::start();
-    let profile = BrowserProfile::from_opsec(&OpsecConfig::default())
-        .expect("profile")
-        .with_scope(Scope::new(vec!["127.0.0.1".into()], vec![]));
-    let pool = BrowserPool::new(1);
-    run_dynamic_with_report(
-        &pool,
-        &profile,
-        &format!("{}/many-buttons", fixture.origin),
-        Duration::from_secs(8),
-        SessionId::new(),
-        CancellationToken::new(),
-    )
-    .await
-    .expect("dynamic run");
-    pool.shutdown().await;
-    let requests = fixture.requests.lock().expect("request log");
-    for i in 0..12 {
-        let path = format!("/btn-{i}");
-        let hits = requests.iter().filter(|r| r.ends_with(&path)).count();
-        assert_eq!(
-            hits, 1,
-            "{path} should be clicked exactly once: {requests:?}"
-        );
-    }
-}
-
-/// A diagnostic of actual handshake egress, independent of findings filtering.
-/// The fixture responds HTTP 200, so this records attempted upgrades rather than
-/// an established WebSocket connection. All listeners are local loopback.
-#[tokio::test]
-#[ignore = "requires Chromium; diagnostic of WebSocket scope interception"]
-async fn websocket_scope_blocks_egress() {
-    let fixture = LocalBrowserFixture::start();
-    let profile = BrowserProfile::from_opsec(&OpsecConfig::default())
-        .expect("profile")
-        .with_scope(Scope::new(vec!["127.0.0.1".into()], vec![]));
-    let pool = BrowserPool::new(1);
-    let report = run_dynamic_with_report(
-        &pool,
-        &profile,
-        &format!("{}/websocket-probe", fixture.origin),
-        Duration::from_secs(2),
-        SessionId::new(),
-        CancellationToken::new(),
-    )
-    .await
-    .expect("diagnostic capture");
-    pool.shutdown().await;
-    let requests = fixture.requests.lock().expect("request log");
-    assert!(
-        requests
-            .iter()
-            .any(|request| request == "GET /probe-executed"),
-        "page scripts must execute"
-    );
-    assert!(
-        requests
-            .iter()
-            .any(|request| request == "UPGRADE /ws-in-scope"),
-        "in-scope WS control must reach loopback server"
-    );
-    let escaped = requests
-        .iter()
-        .any(|request| request == "UPGRADE /ws-out-of-scope");
-    let refused = report
-        .refused_requests
-        .iter()
-        // A ws:// handshake through an HTTP proxy is a CONNECT to host:port, so
-        // the refusal carries the out-of-scope authority but not the path.
-        .filter(|request| request.url.contains("127.0.0.2"))
-        .count();
-    let filtered_endpoint_count = report
-        .findings
-        .iter()
-        .filter(|finding| {
-            finding
-                .url
-                .as_deref()
-                .is_some_and(|url| url.ends_with("/ws-out-of-scope"))
-        })
-        .count();
-    println!("websocket scope diagnostic: out_of_scope_handshake_received={escaped}; interception_refusals={refused}; exported_out_of_scope_endpoints={filtered_endpoint_count}");
-    println!("loopback request evidence: {requests:?}");
-    assert!(
-        !escaped,
-        "scoped egress proxy must refuse the out-of-scope handshake before TCP egress"
-    );
-    assert!(refused > 0, "refused WS intent must remain in coverage");
-    assert_eq!(filtered_endpoint_count, 0);
-}
-
-#[tokio::test]
-#[ignore = "requires Chromium; tests a candidate WebSocket network guard"]
-async fn diagnostic_websocket_cdp_block_patterns() {
-    use chromiumoxide::cdp::browser_protocol::network::{BlockPattern, SetBlockedUrLsParams};
-    let fixture = LocalBrowserFixture::start();
-    let profile = BrowserProfile::from_opsec(&OpsecConfig::default())
-        .expect("profile")
-        .with_scope(Scope::new(
-            vec!["127.0.0.1".into(), "127.0.0.2".into()],
-            vec![],
-        ));
-    let pool = BrowserPool::new(1);
-    let browser = pool.acquire(&profile).await.expect("browser");
-    let page = browser.new_page("about:blank").await.expect("page");
-    let mut paused = page
-        .event_listener::<EventRequestPaused>()
-        .await
-        .expect("request listener");
-    let intercept_page = page.clone();
-    let interceptor = tokio::spawn(async move {
-        while let Some(event) = paused.next().await {
-            if intercept_page
-                .execute(ContinueRequestParams::new(event.request_id.clone()))
-                .await
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
-    page.execute(EnableParams::default())
-        .await
-        .expect("enable network");
-    page.execute(
-        SetBlockedUrLsParams::builder()
-            .url_patterns([
-                BlockPattern::new("ws://*:*/*", true),
-                BlockPattern::new("wss://*:*/*", true),
-                BlockPattern::new("http://127.0.0.1:*/probe-executed", true),
-            ])
-            .build(),
-    )
-    .await
-    .expect("install WS network block patterns");
-    let cancel = CancellationToken::new();
-    with_timeout(
-        &cancel,
-        page.goto(format!("{}/websocket-probe", fixture.origin)),
-    )
-    .await
-    .expect("probe navigation");
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    interceptor.abort();
-    drop(page);
-    drop(browser);
-    pool.shutdown().await;
-    let requests = fixture.requests.lock().expect("request log");
-    println!("CDP ws/wss catch-all guard loopback evidence: {requests:?}");
-    assert!(
-        requests
-            .iter()
-            .any(|request| request == "GET /probe-control"),
-        "page scripts must execute"
-    );
-    assert!(
-        !requests
-            .iter()
-            .any(|request| request == "GET /probe-executed"),
-        "HTTP block control must be blocked by Network.setBlockedURLs"
-    );
-    let escaped = requests
-        .iter()
-        .any(|request| request == "UPGRADE /ws-out-of-scope");
-    println!("CDP candidate ws_out_of_scope_handshake_received={escaped}; this is diagnostic, not a scope guarantee");
-}
+#[path = "dynamic_tests_coverage.rs"]
+mod coverage;

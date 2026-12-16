@@ -28,6 +28,17 @@ fn coverage(findings: &[Finding]) -> &webrev_core::ActiveCoverage {
 }
 
 async fn scan(fixture: &Fixture, paths: &[&str], opsec: &OpsecConfig) -> Vec<Finding> {
+    // Mirror the CLI: the fixture origin is the seeded origin, hence the
+    // only origin mission auth may ride to.
+    let mut owned;
+    let opsec = if opsec.auth_origins.is_empty() {
+        owned = opsec.clone();
+        owned.auth_origins =
+            webrev_core::auth_origins_from_seeds(std::slice::from_ref(&fixture.origin));
+        &owned
+    } else {
+        opsec
+    };
     let endpoints: Vec<_> = paths
         .iter()
         .map(|path| {

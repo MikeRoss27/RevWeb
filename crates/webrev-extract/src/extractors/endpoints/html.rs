@@ -138,7 +138,7 @@ impl Extractor for HtmlExtractor {
             .map(|r| {
                 Finding::new(
                     input.session_id,
-                    r.kind,
+                    r.kind.clone(),
                     Some(r.url.clone()),
                     r.value.clone(),
                     r.confidence,

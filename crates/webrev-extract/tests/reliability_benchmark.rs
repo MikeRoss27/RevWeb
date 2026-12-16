@@ -52,7 +52,8 @@ fn ratio(numerator: usize, denominator: usize) -> f64 {
     if denominator == 0 {
         0.0
     } else {
-        numerator as f64 / denominator as f64
+        f64::from(u32::try_from(numerator).expect("corpus count fits u32"))
+            / f64::from(u32::try_from(denominator).expect("corpus count fits u32"))
     }
 }
 

@@ -167,11 +167,14 @@ fn traces_dynamic_event_handler_attribute_sinks() {
     let found = run(
         r#"node.setAttribute("onclick", location.search.substring(1)); node.onmouseover = location.hash;"#,
     );
-    assert!(find_value(
-        &found,
-        "DOM XSS: location.search -> substring -> setAttribute(onclick)"
-    )
-    .is_some(), "findings: {found:?}");
+    assert!(
+        find_value(
+            &found,
+            "DOM XSS: location.search -> substring -> setAttribute(onclick)"
+        )
+        .is_some(),
+        "findings: {found:?}"
+    );
     assert!(find_value(
         &found,
         "DOM XSS: location.hash -> event handler onmouseover"
@@ -397,12 +400,58 @@ fn local_function_flows_respect_arguments_shadowing_and_sanitizers() {
     }
 }
 
+/// TECH-4: arrow/function-expression helpers assigned to a name are
+/// summarized like declarations.
 #[test]
-fn closures_and_arrow_helpers_are_still_not_followed() {
+fn arrow_and_function_expression_helpers_are_followed() {
     for js in [
         "const show = x => { document.body.innerHTML = x; };\nshow(location.hash);",
         "const show = function (x) { document.body.innerHTML = x; };\nshow(location.hash);",
+        "let show; show = x => { document.body.innerHTML = x; };\nshow(location.hash);",
     ] {
-        assert!(traced(js).is_empty(), "{js}");
+        assert_eq!(traced(js).len(), 1, "{js}: {:?}", traced(js));
     }
 }
+
+/// BUG-5: deeply nested hostile JS used to overflow the stack inside swc
+/// (abort, uncatchable). The AST pass is now refused up front and the
+/// regex fallback still reports the sink as an unverified lead; moderate
+/// nesting keeps the traced flow.
+#[test]
+fn deeply_nested_js_is_refused_not_fatal() {
+    for js in [
+        format!(
+            "el.innerHTML = {}location.hash{};",
+            "(".repeat(100_000),
+            ")".repeat(100_000)
+        ),
+        format!(
+            "el.innerHTML = {};",
+            vec!["location.hash"; 100_000].join("+")
+        ),
+        format!(
+            "{}el.innerHTML = location.hash;{}",
+            "if(a){".repeat(50_000),
+            "}".repeat(50_000)
+        ),
+    ] {
+        let found = run(&js);
+        assert!(
+            find_value(&found, "innerHTML").is_some(),
+            "regex fallback lead expected, got {} findings",
+            found.len()
+        );
+    }
+    let moderate = format!(
+        "el.innerHTML = {}location.hash{};",
+        "(".repeat(32),
+        ")".repeat(32)
+    );
+    assert!(
+        find_value(&run(&moderate), "DOM XSS: location.hash ->").is_some(),
+        "moderate nesting must keep the traced flow"
+    );
+}
+
+// TECH-1..TECH-4 coverage lives in the included file (same scope).
+include!("domsinks/domsinks_tests_tech.rs");

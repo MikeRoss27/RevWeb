@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
+use webrev_core::color::{self, ColorMode};
 use webrev_core::model::triage::terminal_text;
 use webrev_pipeline::PipelineEvent;
-use webrev_tui::color::{self, ColorMode};
 
 /// `--progress` values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]

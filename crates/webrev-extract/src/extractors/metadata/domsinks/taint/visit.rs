@@ -1,19 +1,40 @@
 // crates/webrev-extract/src/extractors/metadata/domsinks/taint/visit.rs
 //! swc [`Visit`] traversal driving the [`TaintVisitor`] flow rules.
 
-use super::TaintVisitor;
+use super::{SinkContext, TaintVisitor};
 use crate::extractors::metadata::domsinks::ast::{
     assigned_identifiers, pat_bound_names, pat_ident_name, span_tuple,
 };
 use std::collections::BTreeMap;
 use swc_core::common::Spanned;
 use swc_core::ecma::ast::{
-    ArrowExpr, AssignExpr, CallExpr, Decl, Expr, Function, KeyValueProp, Lit, NewExpr, Pat,
-    PropName, Stmt, VarDeclarator,
+    ArrowExpr, AssignExpr, CallExpr, Callee, Decl, Expr, Function, KeyValueProp, Lit, NewExpr, Pat,
+    PropName, Stmt, UnaryOp, VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitWith};
 
 impl Visit for TaintVisitor {
+    /// Depth bound (defence in depth behind the lexical estimate in
+    /// `js_parse`): stop descending past `MAX_AST_DEPTH` instead of
+    /// recursing until the stack overflows on a hostile AST.
+    fn visit_expr(&mut self, expr: &Expr) {
+        if self.visit_depth >= crate::js_parse::MAX_AST_DEPTH {
+            return;
+        }
+        self.visit_depth += 1;
+        expr.visit_children_with(self);
+        self.visit_depth -= 1;
+    }
+
+    fn visit_stmt(&mut self, statement: &Stmt) {
+        if self.visit_depth >= crate::js_parse::MAX_AST_DEPTH {
+            return;
+        }
+        self.visit_depth += 1;
+        statement.visit_children_with(self);
+        self.visit_depth -= 1;
+    }
+
     fn visit_if_stmt(&mut self, statement: &swc_core::ecma::ast::IfStmt) {
         if self.module_calls_only {
             if let Expr::Lit(Lit::Bool(test)) = &*statement.test {
@@ -44,7 +65,7 @@ impl Visit for TaintVisitor {
 
     fn visit_update_expr(&mut self, update: &swc_core::ecma::ast::UpdateExpr) {
         if let Expr::Ident(id) = &*update.arg {
-            self.imported_functions.remove(id.sym.as_ref());
+            self.forget_callable(id.sym.as_ref());
             self.clear_var(id.sym.as_ref());
         }
         update.visit_children_with(self);
@@ -78,29 +99,81 @@ impl Visit for TaintVisitor {
 
     fn visit_assign_expr(&mut self, assign: &AssignExpr) {
         for name in assigned_identifiers(&assign.left) {
-            self.imported_functions.remove(&name);
+            self.forget_callable(&name);
         }
         self.assign_sink(assign);
         self.register_onmessage(assign);
         self.assign_var(assign);
+        self.heap_assign(assign);
         assign.visit_children_with(self);
+    }
+
+    fn visit_unary_expr(&mut self, unary: &swc_core::ecma::ast::UnaryExpr) {
+        if unary.op == UnaryOp::Delete {
+            self.heap_delete(&unary.arg);
+        }
+        unary.visit_children_with(self);
     }
 
     fn visit_call_expr(&mut self, call: &CallExpr) {
         // Register handlers before descending so the handler body sees its
         // parameter as tainted.
         self.register_addeventlistener(call);
+        // Immediately-invoked function/arrow literal: seed each
+        // parameter with its argument's taint before descending.
+        if let Callee::Expr(callee) = &call.callee {
+            if let Some(span) = crate::extractors::metadata::domsinks::ast::fn_or_arrow_span(callee)
+            {
+                let seeds: Vec<(usize, super::Taint)> = call
+                    .args
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, arg)| arg.spread.is_none())
+                    .filter_map(|(index, arg)| self.classify(&arg.expr).map(|taint| (index, taint)))
+                    .collect();
+                if !seeds.is_empty() {
+                    self.seeded_params.insert(span, seeds);
+                }
+            }
+        }
+        self.seed_iteration_callback(call);
         self.call_sink(call);
+        self.heap_call(call);
         call.visit_children_with(self);
     }
 
     fn visit_new_expr(&mut self, new_expr: &NewExpr) {
+        // Summarized constructor (TECH-4): `new Widget(location.hash)`
+        // whose constructor sinks its parameter.
+        if let Some(function) = self.resolve_callable(&new_expr.callee) {
+            if let Some(args) = &new_expr.args {
+                if args.iter().all(|arg| arg.spread.is_none()) {
+                    for (index, suffix, sink, context) in &function.sinks {
+                        if let Some(arg) = args.get(*index) {
+                            if let Some(taint) = self.classify(&arg.expr) {
+                                self.trace_ctx(
+                                    super::Taint {
+                                        origin: format!("{}{suffix}", taint.origin),
+                                        direct: false,
+                                        ambiguous: taint.ambiguous || function.ambiguous,
+                                        ..taint
+                                    },
+                                    sink,
+                                    new_expr.span(),
+                                    *context,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if let Expr::Ident(id) = &*new_expr.callee {
-            if id.sym.as_ref() == "Function" && !self.module_binding_shadows("Function") {
+            if id.sym.as_ref() == "Function" && !self.is_bound("Function") {
                 if let Some(taint) = new_expr
                     .args
                     .as_deref()
-                    .and_then(|args| self.first_tainted_arg(args))
+                    .and_then(|args| self.first_tainted_arg(args, 0))
                 {
                     self.trace(taint, "new Function", new_expr.span());
                 }
@@ -111,18 +184,21 @@ impl Visit for TaintVisitor {
 
     fn visit_var_declarator(&mut self, decl: &VarDeclarator) {
         for name in pat_bound_names(&decl.name) {
-            self.imported_functions.remove(&name);
+            self.forget_callable(&name);
         }
         if let Pat::Ident(bi) = &decl.name {
-            let origin = decl
-                .init
-                .as_ref()
-                .and_then(|init| self.classify(init))
-                .map(|(origin, _)| origin);
+            let origin = decl.init.as_ref().and_then(|init| self.classify(init));
             self.scopes
                 .last_mut()
                 .expect("scope exists")
                 .insert(bi.id.sym.to_string(), origin);
+            if let Some(init) = &decl.init {
+                if let Expr::Ident(id) = &**init {
+                    self.copy_props(id.sym.as_ref(), bi.id.sym.as_ref());
+                }
+                self.record_literal_props(bi.id.sym.as_ref(), init);
+                self.note_regex_binding(bi.id.sym.as_ref(), init);
+            }
         } else {
             for name in pat_bound_names(&decl.name) {
                 self.scopes
@@ -130,6 +206,7 @@ impl Visit for TaintVisitor {
                     .expect("scope exists")
                     .insert(name, None);
             }
+            self.bind_pattern(&decl.name, decl.init.as_deref());
         }
         decl.visit_children_with(self);
     }
@@ -142,7 +219,12 @@ impl Visit for TaintVisitor {
         };
         if key.as_deref() == Some("__html") {
             if let Some(taint) = self.classify(&prop.value) {
-                self.trace(taint, "dangerouslySetInnerHTML", prop.value.span());
+                self.trace_ctx(
+                    taint,
+                    "dangerouslySetInnerHTML",
+                    prop.value.span(),
+                    SinkContext::Html,
+                );
             }
         }
         prop.value.visit_children_with(self);
@@ -174,7 +256,16 @@ impl Visit for TaintVisitor {
             }
         }
         let first_param = f.params.first().and_then(|p| pat_ident_name(&p.pat));
-        self.seed_handler_param(first_param, is_handler);
+        let guarded = is_handler
+            && f.body
+                .as_ref()
+                .is_some_and(|body| Self::origin_guarded(&body.stmts, first_param.as_deref()));
+        self.seed_handler_param(first_param, is_handler && !guarded, span_tuple(f.span()));
+        let pats: Vec<Pat> = f.params.iter().map(|param| param.pat.clone()).collect();
+        self.seed_params_for(span_tuple(f.span()), &pats);
+        if let Some(first) = f.params.first() {
+            self.seed_handler_pattern(&first.pat, is_handler);
+        }
         f.visit_children_with(self);
         self.scopes.pop();
     }
@@ -208,7 +299,18 @@ impl Visit for TaintVisitor {
             }
         }
         let first_param = a.params.first().and_then(pat_ident_name);
-        self.seed_handler_param(first_param, is_handler);
+        let guarded = is_handler
+            && match &*a.body {
+                swc_core::ecma::ast::ArrowFunctionBody::FunctionBody(block) => {
+                    Self::origin_guarded(&block.stmts, first_param.as_deref())
+                }
+                swc_core::ecma::ast::ArrowFunctionBody::Expr(_) => false,
+            };
+        self.seed_handler_param(first_param, is_handler && !guarded, span_tuple(a.span()));
+        self.seed_params_for(span_tuple(a.span()), &a.params);
+        if let Some(first) = a.params.first() {
+            self.seed_handler_pattern(first, is_handler);
+        }
         a.visit_children_with(self);
         self.scopes.pop();
     }

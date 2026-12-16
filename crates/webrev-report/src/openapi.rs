@@ -270,6 +270,7 @@ fn source_slug(source: webrev_core::Source) -> &'static str {
         Source::SourceMap => "sourcemap",
         Source::Manifest => "manifest",
         Source::Active => "active",
+        Source::Unknown => "unknown",
     }
 }
 

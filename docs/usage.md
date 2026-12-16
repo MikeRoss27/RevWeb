@@ -43,19 +43,24 @@ sent to the target.
 | `--bearer <TOKEN>` | — | `Authorization: Bearer <token>` (env `WEBREV_BEARER`). |
 | `--delay-min-ms <N>` | `150` | Lower bound of the inter-request delay window. |
 | `--delay-max-ms <N>` | `600` | Upper bound of the inter-request delay window. |
-| `--max-pages <N>` | `50` | Hard budget on resources fetched per crawl. |
+| `--max-pages <N>` | `50` | Hard budget on fetch *attempts* per crawl, failures included (1–100000). |
 | `--max-body-bytes <N>` | `20971520` (20 MiB) | Decoded crawl response body limit per page; a larger response is truncated rather than read in full. |
 | `--max-active-requests <N>` | `200` | Total active HTTP requests, including controls and unsuccessful attempts. |
 | `--allow-timing-probes` | off | Opt-in: lets the active timing-injection check execute a sleep-shaped command on the target when a parameter is vulnerable. The one documented exception to "active probes never execute OS commands" — see [`security.md`](security.md). Authorized targets only. |
 | `--max-depth <N>` | `2` | Link-following depth from the seeds (0 = seeds only). |
+| `--known-files` | off | Also fetch each seed origin's well-known files (`/robots.txt`, `/sitemap.xml`, `/.well-known/security.txt`, `/manifest.json`) inside the normal scope and `--max-pages` budget. JS chunks referenced from inside bundles (dynamic `import()`, manifest strings) are always followed, bounded by `--max-asset-depth`. |
+| `--max-asset-depth <N>` | `3` | JS chunk chain depth: a page's script is level 1, a chunk it references level 2, and so on (0 = never follow chunks beyond page scripts). |
+| `--dom-invader` | policy default | Opt in to DOM Invader lite (sink hooks + canary probes) in an observation-only/authenticated session. On by default when exploring unauthenticated; see [`browser-observation.md`](browser-observation.md). |
+| `--no-dom-invader` | off | Disable DOM Invader lite canary probes entirely. |
 | `--max-concurrency <N>` | `4` | Concurrent in-flight requests during the crawl. |
 | `--duration-secs <N>` | `8` | Dynamic dwell time per seed (dynamic/tui only). |
-| `--observation-only` | off | For `dynamic` and `scan --dynamic`: no driven scrolling/clicking; refuse methods other than GET/HEAD/OPTIONS. Page scripts still execute. Unsupported in TUI. |
+| `--observation-only` | off | For `dynamic` and `scan --dynamic`: no driven scrolling/clicking; refuse methods other than GET/HEAD/OPTIONS. Page scripts still execute. This is the default when credentials are attached. Unsupported in TUI. |
+| `--explore` | off | Opt in to driven browser exploration (scroll/click) in an authenticated session, for `dynamic`, `scan --dynamic`, and the `bola`/`ws-replay` capture pass. Conflicts with `--observation-only`. Unauthenticated passes explore by default. |
 | `--report <PATH>` | `webrev-report.json` | Direct report output for CLI scans; export path for the TUI `r` key. |
 | `--redact` | off (`WEBREV_REPORT_REDACT=1`) | Mask credentials in the exported report. **By default the report is raw**: URLs, response excerpts, captured frames and finding text keep what was captured, because that is the proof of a finding. A raw report holds live credentials, so keep it private and add `--redact` before sharing it; writing one to a file prints a one-line warning. Detected secret plaintext is kept in both modes, and object identifiers (numbers, UUIDs, short hex ids) are never masked, so even a masked report must be treated as confidential. Logs, errors and the end-of-scan summary are masked whatever the mode. See [`security.md`](security.md). |
 | `--limit <N>` | `8` | Attack-surface rows listed in the CLI scan summary (the TUI has its own view). Vulnerabilities and secrets are always listed in full; the exported report keeps every row either way. Conflicts with `--all`. |
 | `--all` | off | List every attack-surface row in the CLI scan summary (same as a `--limit` at or above the number of rows). |
-| `--fail-on <SEVERITY>` | — | CLI scans only (the TUI ignores it): exit with status 3 when a vulnerability or secret at or above `low`, `medium`, `high`, or `critical` is found, for CI gates. Without it, findings never change the exit status. |
+| `--fail-on <SEVERITY>` | — | CLI scans only (the TUI ignores it): exit with status 3 when a vulnerability or secret at or above `low`, `medium`, `high`, or `critical` is found, for CI gates. Without it, findings never change the exit status. Exit status 4 (incomplete coverage, partial report written) and 130 (Ctrl-C interrupted) take precedence over 3; numeric arguments are range-validated and out-of-range values are usage errors (exit 2). |
 
 Scope matching is **host-suffix** based: `--scope example.com` matches
 `example.com` and `api.example.com`. The scope is **fail-closed** — an empty

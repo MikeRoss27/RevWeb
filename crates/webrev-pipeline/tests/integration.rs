@@ -28,7 +28,7 @@ async fn pipeline_extracts_and_stores_fixture_findings() {
     let session_id = mission.id;
 
     let storage: Arc<dyn Storage> = Arc::new(InMemoryStorage::new());
-    storage.create_session(&mission).await.expect("session");
+    storage.create_session(&mission).expect("session");
 
     let ctx = StageContext::new(
         Arc::new(mission),
@@ -59,7 +59,6 @@ async fn pipeline_extracts_and_stores_fixture_findings() {
 
     let stored = storage
         .findings_by_session(session_id)
-        .await
         .expect("read findings");
 
     let endpoints = stored
@@ -129,7 +128,7 @@ async fn static_stage_accumulates_extractor_timings_when_enabled() {
         vec![],
     );
     let storage: Arc<dyn Storage> = Arc::new(InMemoryStorage::new());
-    storage.create_session(&mission).await.expect("session");
+    storage.create_session(&mission).expect("session");
 
     let mut registry = ExtractorRegistry::with_defaults();
     registry.enable_timing();
@@ -182,7 +181,7 @@ async fn endpoint_confidence_tracks_observation_and_pattern_inference() {
         vec!["https://fixture.test".into()],
     );
     let storage: Arc<dyn Storage> = Arc::new(InMemoryStorage::new());
-    storage.create_session(&mission).await.unwrap();
+    storage.create_session(&mission).unwrap();
     let ctx = StageContext::new(
         Arc::new(mission.clone()),
         Arc::new(OpsecConfig::default()),
@@ -213,7 +212,7 @@ async fn endpoint_confidence_tracks_observation_and_pattern_inference() {
         .await
         .unwrap();
 
-    let endpoints = storage.endpoints_by_session(mission.id).await.unwrap();
+    let endpoints = storage.endpoints_by_session(mission.id).unwrap();
     assert_eq!(endpoints.len(), 2);
     let exact = endpoints
         .iter()
@@ -239,7 +238,7 @@ async fn static_stage_links_only_collected_modules_when_dom_detector_is_register
         );
         let session = mission.id;
         let storage: Arc<dyn Storage> = Arc::new(InMemoryStorage::new());
-        storage.create_session(&mission).await.expect("session");
+        storage.create_session(&mission).expect("session");
         let mut registry = ExtractorRegistry::new();
         if enabled {
             registry.register(Box::new(webrev_extract::extractors::DomSinkExtractor::new()));
@@ -273,10 +272,7 @@ async fn static_stage_links_only_collected_modules_when_dom_detector_is_register
             .run(ctx, seed)
             .await
             .expect("pipeline");
-        let stored = storage
-            .findings_by_session(session)
-            .await
-            .expect("findings");
+        let stored = storage.findings_by_session(session).expect("findings");
         let flows: Vec<_> = stored
             .iter()
             .filter(|finding| finding.value == "DOM XSS: location.hash -> eval")

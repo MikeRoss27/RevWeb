@@ -7,7 +7,7 @@
 use super::{
     client::vuln_finding, evidence::attach, transport::ProbeClient, urls::mutate_parameter,
 };
-use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId};
+use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId, Severity};
 
 /// Header the probe tries to smuggle into the response via CR LF.
 const INJECTED_HEADER: &str = "x-webrev-injected";
@@ -46,7 +46,7 @@ pub(super) async fn check_crlf(
                     format!(
                         "possible CRLF / header injection: injected response header observed via '{name}' parameter"
                     ),
-                    Confidence::Medium,
+                    Confidence::Medium, Severity::Medium,
                 ),
                 "crlf_injection",
                 Some(name),

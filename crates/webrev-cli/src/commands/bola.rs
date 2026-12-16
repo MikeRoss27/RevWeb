@@ -8,11 +8,16 @@ use webrev_pipeline::{active_targets, bola_candidates, run_bola_scan, BolaCandid
 use webrev_report::SessionReport;
 use webrev_storage::{InMemoryStorage, Storage};
 
+// One sequential driver (authorize -> capture/read -> compare -> write);
+// splitting it would scatter the scope-authorization order.
+#[allow(clippy::too_many_lines)]
 pub async fn run(args: BolaArgs) -> anyhow::Result<()> {
     anyhow::ensure!(
         args.max_requests >= 4,
         "--max-requests must allow at least four control requests"
     );
+    let cancel = CancellationToken::new();
+    super::cancel_on_ctrl_c(&cancel);
     let auth_a = read_auth(&args.a_auth)?;
     let auth_b = read_auth(&args.b_auth)?;
     let mut opsec = OpsecConfig {
@@ -27,26 +32,59 @@ pub async fn run(args: BolaArgs) -> anyhow::Result<()> {
         },
         ..OpsecConfig::default()
     };
+    if !args.seeds.is_empty() {
+        opsec.auth_origins = webrev_core::auth_origins_from_seeds(&args.seeds);
+    }
     let (a, b) = match (&args.a_report, &args.b_report, args.seeds.is_empty()) {
-        (Some(a_path), Some(b_path), true) if args.scope.is_empty() => {
-            (read_report(a_path)?, read_report(b_path)?)
-        }
+        (Some(a_path), Some(b_path), true) => (read_report(a_path)?, read_report(b_path)?),
         (None, None, false) => {
-            let a = capture_account(&args.seeds, &args.scope, &opsec, args.duration_secs).await?;
+            let a = capture_account(
+                &args.seeds,
+                &args.scope,
+                &opsec,
+                args.duration_secs,
+                args.explore,
+                &cancel,
+            )
+            .await?;
             opsec.auth = auth_b.clone();
-            let b = capture_account(&args.seeds, &args.scope, &opsec, args.duration_secs).await?;
+            let b = capture_account(
+                &args.seeds,
+                &args.scope,
+                &opsec,
+                args.duration_secs,
+                args.explore,
+                &cancel,
+            )
+            .await?;
             opsec.auth = auth_a.clone();
             (a, b)
         }
         _ => anyhow::bail!("provide --seed (repeatable, optionally with --scope) or both --a-report and --b-report"),
+    };
+    // A report must not define its own authorization boundary: the
+    // effective scope is the intersection of the reports' scopes with the
+    // scope the operator explicitly passed, unless they explicitly trust
+    // the reports' scope. Seed mode is already operator-authorized.
+    let effective_scope = if args.seeds.is_empty() {
+        authorize_report_scope(
+            &[&a.mission.scope, &b.mission.scope],
+            &args.scope,
+            args.trust_report_scope,
+        )?
+    } else {
+        a.mission.scope.clone()
     };
     let targets_a = active_targets(&a.mission, &a.findings);
     let targets_b = active_targets(&b.mission, &b.findings);
     let candidates: Vec<_> = bola_candidates(&targets_a, &targets_b)
         .into_iter()
         .filter(|candidate| {
-            b.mission.scope.allows(&candidate.account_a_url)
-                && b.mission.scope.allows(&candidate.account_b_url)
+            [&effective_scope, &a.mission.scope, &b.mission.scope]
+                .iter()
+                .all(|scope| {
+                    scope.allows(&candidate.account_a_url) && scope.allows(&candidate.account_b_url)
+                })
         })
         .collect();
     let (candidates, skipped) = without_masked_urls(candidates);
@@ -61,27 +99,17 @@ pub async fn run(args: BolaArgs) -> anyhow::Result<()> {
         candidates.len()
     );
 
-    let cancel = CancellationToken::new();
-    let scan = run_bola_scan(
+    let findings = run_bola_scan(
         &opsec,
-        &a.mission.scope,
+        &effective_scope,
         a.mission.id,
         &auth_a,
         &auth_b,
         &candidates,
         cancel.clone(),
-    );
-    tokio::pin!(scan);
-    let findings = tokio::select! {
-        result = &mut scan => result?,
-        signal = tokio::signal::ctrl_c() => {
-            if signal.is_ok() {
-                cancel.cancel();
-                eprintln!("BOLA scan interrupted; writing available findings and coverage");
-            }
-            scan.await?
-        }
-    };
+    )
+    .await?;
+    let incomplete = super::no_requests_reason(&findings, "BOLA");
     let signals = findings
         .iter()
         .filter(|f| f.kind == webrev_core::FindingKind::Idor)
@@ -91,13 +119,18 @@ pub async fn run(args: BolaArgs) -> anyhow::Result<()> {
     if args.output == std::path::Path::new("-") {
         super::report::write_stdout(&rendered)?;
     } else {
-        std::fs::write(&args.output, rendered)
-            .with_context(|| format!("writing BOLA report {}", args.output.display()))?;
+        super::report::write_file(&args.output, &rendered)?;
         eprintln!(
             "BOLA: {signals} signal(s); report written to {}",
             args.output.display()
         );
         super::warn_if_raw(args.redact);
+    }
+    if cancel.is_cancelled() {
+        return Err(super::Interrupted.into());
+    }
+    if let Some(message) = incomplete {
+        return Err(super::IncompleteScan { message }.into());
     }
     Ok(())
 }
@@ -107,6 +140,8 @@ pub(crate) async fn capture_account(
     scope: &[String],
     opsec: &OpsecConfig,
     duration_secs: u64,
+    explore: bool,
+    cancel: &CancellationToken,
 ) -> anyhow::Result<SessionReport> {
     let mut hosts = Vec::new();
     for seed in seeds {
@@ -121,7 +156,7 @@ pub(crate) async fn capture_account(
             url.username().is_empty() && url.password().is_none(),
             "BOLA seeds must not contain URL credentials"
         );
-        hosts.push(url.host_str().context("BOLA seed missing host")?.to_owned());
+        hosts.push(webrev_core::Scope::canonical_host(&url).context("BOLA seed missing host")?);
     }
     hosts.sort();
     hosts.dedup();
@@ -137,13 +172,24 @@ pub(crate) async fn capture_account(
     );
     let mission = Mission::new("bola-capture", boundary, seeds.to_vec());
     let storage = InMemoryStorage::new();
-    storage.create_session(&mission).await?;
-    let cancel = CancellationToken::new();
-    super::dynamic_scan::run_pass(opsec, &mission, duration_secs, &cancel, &storage).await?;
+    storage.create_session(&mission)?;
+    // Capture is authenticated: observation-only unless --explore.
+    let policy =
+        super::dynamic_scan::InteractionPolicy::default_for(!opsec.auth.is_empty(), explore);
+    super::dynamic_scan::run_pass_with_policy(
+        opsec,
+        &mission,
+        duration_secs,
+        policy,
+        None,
+        cancel,
+        &storage,
+    )
+    .await?;
     Ok(SessionReport::build(
         mission.clone(),
-        storage.findings_by_session(mission.id).await?,
-        storage.endpoints_by_session(mission.id).await?,
+        storage.findings_by_session(mission.id)?,
+        storage.endpoints_by_session(mission.id)?,
     ))
 }
 
@@ -166,7 +212,7 @@ fn without_masked_urls(candidates: Vec<BolaCandidate>) -> (Vec<BolaCandidate>, u
 pub(crate) fn read_report(path: &std::path::Path) -> anyhow::Result<SessionReport> {
     let bytes =
         std::fs::read(path).with_context(|| format!("reading report {}", path.display()))?;
-    let report: SessionReport = serde_json::from_slice(&bytes)
+    let report = SessionReport::from_json(&bytes)
         .with_context(|| format!("parsing report {}", path.display()))?;
     Ok(report)
 }
@@ -174,7 +220,45 @@ pub(crate) fn read_report(path: &std::path::Path) -> anyhow::Result<SessionRepor
 pub(crate) fn read_auth(path: &std::path::Path) -> anyhow::Result<AuthConfig> {
     let bytes =
         std::fs::read(path).with_context(|| format!("reading auth file {}", path.display()))?;
-    serde_json::from_slice(&bytes).with_context(|| format!("parsing auth file {}", path.display()))
+    let auth: AuthConfig = serde_json::from_slice(&bytes)
+        .with_context(|| format!("parsing auth file {}", path.display()))?;
+    auth.validate()
+        .with_context(|| format!("invalid auth file {}", path.display()))?;
+    Ok(auth)
+}
+
+/// The scope a report-driven run may touch. With an explicit CLI `--scope`,
+/// that scope (plus every report exclusion) is the boundary and candidates
+/// are additionally filtered by each report's own scope, i.e. the
+/// intersection. Without it, the run is refused unless the operator passes
+/// `--trust-report-scope`: a forged report must not be able to aim account
+/// credentials at a third party by declaring that party in scope.
+pub(crate) fn authorize_report_scope(
+    report_scopes: &[&Scope],
+    cli_scope: &[String],
+    trust_report_scope: bool,
+) -> anyhow::Result<Scope> {
+    let mut exclude: Vec<String> = report_scopes
+        .iter()
+        .flat_map(|scope| scope.exclude.iter().cloned())
+        .collect();
+    exclude.sort();
+    exclude.dedup();
+    if !cli_scope.is_empty() {
+        return Ok(Scope::new(
+            super::normalize_scope_hosts(cli_scope)?,
+            exclude,
+        ));
+    }
+    if trust_report_scope {
+        let include = report_scopes
+            .first()
+            .map_or_else(Vec::new, |scope| scope.include.clone());
+        return Ok(Scope::new(include, exclude));
+    }
+    anyhow::bail!(
+        "refusing to trust the scope recorded in the input report(s): a forged report could          direct account credentials at a third party. Pass --scope <host> (repeatable) to          authorize the target explicitly, or --trust-report-scope if you produced these          reports yourself"
+    )
 }
 
 #[cfg(test)]
@@ -201,11 +285,12 @@ mod tests {
         std::fs::write(&a_auth, r#"{"bearer":"account-a"}"#).unwrap();
         std::fs::write(&b_auth, r#"{"bearer":"account-b"}"#).unwrap();
         let output = directory.path().join("result.json");
-        run(BolaArgs {
+        let error = run(BolaArgs {
             a_report: Some(a_report),
             b_report: Some(b_report),
             seeds: Vec::new(),
-            scope: Vec::new(),
+            scope: vec!["example.test".into()],
+            trust_report_scope: false,
             a_auth,
             b_auth,
             output: output.clone(),
@@ -213,9 +298,15 @@ mod tests {
             proxy: None,
             duration_secs: 0,
             redact: false,
+            explore: false,
         })
         .await
-        .unwrap();
+        .unwrap_err();
+        // No pair was probed: coverage report is written, but the
+        // outcome is incomplete (exit 4), not a clean "nothing found".
+        assert!(error
+            .downcast_ref::<crate::commands::IncompleteScan>()
+            .is_some());
         let result: SessionReport =
             serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
         assert_eq!(result.findings.len(), 1);
@@ -260,5 +351,30 @@ mod tests {
         ]);
         assert_eq!((kept.len(), skipped), (1, 1));
         assert!(kept[0].account_a_url.ends_with(id));
+    }
+    #[test]
+    fn forged_report_scope_is_intersected_with_explicit_cli_scope() {
+        let forged = Scope::new(vec!["evil.example".into()], vec![]);
+        let effective =
+            authorize_report_scope(&[&forged], &["example.test".into()], false).unwrap();
+        // The forged host is not authorized; the explicit one is (candidates
+        // must additionally pass the report scope, so only the intersection
+        // is ever touched).
+        assert!(!effective.allows("https://evil.example/api/orders/1"));
+        assert!(effective.allows("https://api.example.test/api/orders/1"));
+        assert!(!forged.allows("https://api.example.test/api/orders/1"));
+    }
+
+    #[test]
+    fn report_scope_without_explicit_authorization_is_refused() {
+        let report = Scope::new(vec!["example.test".into()], vec![]);
+        let err = authorize_report_scope(&[&report], &[], false).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("--scope"), "{message}");
+        assert!(message.contains("--trust-report-scope"), "{message}");
+        // Explicit trust is the documented migration for own reports.
+        let trusted = authorize_report_scope(&[&report], &[], true).unwrap();
+        assert!(trusted.allows("https://api.example.test/"));
+        assert!(!trusted.allows("https://evil.example/"));
     }
 }

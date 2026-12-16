@@ -1,14 +1,14 @@
 // crates/webrev-cli/src/banner.rs
 //! The webrev startup banner.
 //!
-//! The art and palette live in [`webrev_tui::brand`]; this module only maps
+//! The art and palette live in [`webrev_core::brand`]; this module only maps
 //! each [`Tone`] onto ANSI escapes. Printed to **stderr** (so it never
 //! pollutes a `report` piped on stdout), only when stderr is a terminal, and
 //! never under `NO_COLOR`/`--color never`. Suppressed with the global `--no-banner` flag.
 
 use std::io::{IsTerminal, Write};
-use webrev_tui::brand::{self, Rgb, Tone};
-use webrev_tui::color::{self, ColorMode};
+use webrev_core::brand::{self, Rgb, Tone};
+use webrev_core::color::{self, ColorMode};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 

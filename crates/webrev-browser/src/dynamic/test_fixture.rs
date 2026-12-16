@@ -166,6 +166,16 @@ impl LocalBrowserFixture {
                         "application/javascript",
                         "fetch('/api/captured').catch(() => {}); fetch('/onload-post', {method:'POST'}).catch(() => {}); fetch('/same'); fetch('/same', {method:'POST'}).catch(() => {});".to_owned(),
                     ),
+                    path if path.starts_with("/domxss-vuln") => (
+                        "text/html",
+                        "<div id='out'></div><input id='q' type='text'>                         <script>                         const render = v => { document.getElementById('out').innerHTML = v; };                         const fromHash = () => render(decodeURIComponent(location.hash.slice(1)));                         window.addEventListener('hashchange', fromHash);                         window.addEventListener('message', e => render(String(e.data)));                         document.getElementById('q').addEventListener('input', e => render(e.target.value));                         const q = new URLSearchParams(location.search).get('webrev_canary');                         if (q) render(q);                         </script>"
+                            .to_owned(),
+                    ),
+                    path if path.starts_with("/domxss-safe") => (
+                        "text/html",
+                        "<div id='out'></div><input id='q' type='text'>                         <script>                         const render = v => { document.getElementById('out').textContent = v; };                         window.addEventListener('hashchange', () => render(location.hash));                         window.addEventListener('message', e => render(String(e.data)));                         document.getElementById('q').addEventListener('input', e => render(e.target.value));                         </script>"
+                            .to_owned(),
+                    ),
                     _ => ("text/plain", "ok".to_owned()),
                 };
                 let response = format!(

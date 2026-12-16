@@ -5,7 +5,7 @@
 //! A fingerprint is a lead, not proof: the DNS record must still be checked to
 //! confirm it points at a dangling, claimable target.
 use super::{client::vuln_finding, evidence::attach, transport::ProbeClient};
-use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId};
+use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId, Severity};
 
 /// `(service, lowercase body needle)` for well-known dangling-service pages.
 const SIGNATURES: &[(&str, &str)] = &[
@@ -36,7 +36,7 @@ pub(super) async fn check_subdomain_takeover(
             session,
             &root,
             format!("possible subdomain takeover ({service})"),
-            Confidence::Medium,
+            Confidence::Medium, Severity::High,
         ),
         "subdomain_takeover",
         None,

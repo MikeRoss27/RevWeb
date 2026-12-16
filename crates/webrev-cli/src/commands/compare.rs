@@ -6,7 +6,7 @@
 use crate::cli::{CompareArgs, CompareFormat};
 use anyhow::Context;
 use std::fmt::Write as _;
-use webrev_core::Scope;
+use webrev_core::{model::triage::terminal_text, Scope};
 use webrev_report::SessionReport;
 use webrev_storage::{compare_targets, TargetFingerprint, TargetMatch};
 
@@ -19,14 +19,14 @@ pub fn run(args: CompareArgs) -> anyhow::Result<()> {
     for path in &args.inputs {
         let body = std::fs::read(path)
             .with_context(|| format!("reading JSON report {}", path.display()))?;
-        let report: SessionReport = serde_json::from_slice(&body)
+        let report = SessionReport::from_json(&body)
             .with_context(|| format!("parsing JSON report {}", path.display()))?;
         let target = report
             .mission
             .seeds
             .iter()
             .find_map(|seed| Scope::host_of(seed))
-            .or_else(|| report.mission.scope.include.first().map(String::as_str))
+            .or_else(|| report.mission.scope.include.first().cloned())
             .with_context(|| format!("report {} has no target host", path.display()))?;
         fingerprints.push(TargetFingerprint::from_scan(
             target,
@@ -42,7 +42,7 @@ pub fn run(args: CompareArgs) -> anyhow::Result<()> {
     };
     match args.output {
         Some(path) => {
-            std::fs::write(&path, rendered)?;
+            super::report::write_file(&path, &rendered)?;
             eprintln!("comparison written to {}", path.display());
         }
         None => super::report::write_stdout(&rendered)?,
@@ -62,25 +62,29 @@ fn render_text(matches: &[TargetMatch]) -> String {
             out,
             "[{}] {} <-> {} (score {})",
             m.tier.to_string().to_ascii_uppercase(),
-            m.left,
-            m.right,
+            terminal_text(&m.left),
+            terminal_text(&m.right),
             m.score
         );
         if !m.shared_secrets.is_empty() {
-            let _ = writeln!(out, "    shared secrets: {}", m.shared_secrets.join(", "));
+            let _ = writeln!(
+                out,
+                "    shared secrets: {}",
+                terminal_text(&m.shared_secrets.join(", "))
+            );
         }
         if !m.shared_api_routes.is_empty() {
             let _ = writeln!(
                 out,
                 "    shared api routes: {}",
-                m.shared_api_routes.join(", ")
+                terminal_text(&m.shared_api_routes.join(", "))
             );
         }
         if !m.shared_technologies.is_empty() {
             let _ = writeln!(
                 out,
                 "    shared technologies: {}",
-                m.shared_technologies.join(", ")
+                terminal_text(&m.shared_technologies.join(", "))
             );
         }
     }

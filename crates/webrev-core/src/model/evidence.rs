@@ -1,8 +1,12 @@
 //! Active probe evidence: observations, evaluation proof, and actual coverage.
+use crate::security::sanitize::redact_url;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Deserialization is tolerant (RUST-9): an unknown future verdict
+/// reads as the weakest, `Signal`, never as proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceVerdict {
     Signal,
@@ -16,6 +20,17 @@ pub enum EvidenceVerdict {
     /// (network jitter, slow queries, rate limiting can mimic it), so it is
     /// never promoted to `FindingStatus::Confirmed`.
     TimingCorrelated,
+}
+
+impl<'de> Deserialize<'de> for EvidenceVerdict {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(deserializer)?.as_str() {
+            "observed" => Self::Observed,
+            "evaluation_confirmed" => Self::EvaluationConfirmed,
+            "timing_correlated" => Self::TimingCorrelated,
+            _ => Self::Signal,
+        })
+    }
 }
 
 impl EvidenceVerdict {
@@ -35,7 +50,9 @@ impl EvidenceVerdict {
 /// A response supporting a finding. Excerpts are bounded; credentials extracted
 /// elsewhere retain their complete plaintext. Auth material is never replayed
 /// by a report: this boolean records whether mission headers were attached.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `Debug` is manual and redacted (RUST-8): `url`, `excerpt` and
+/// `body` are captured target content and can carry credentials.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponseObservation {
     pub role: String,
     #[serde(default = "default_probe_method")]
@@ -56,6 +73,24 @@ pub struct ResponseObservation {
     pub body_truncated: bool,
 }
 
+impl fmt::Debug for ResponseObservation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResponseObservation")
+            .field("role", &self.role)
+            .field("method", &self.method)
+            .field("url", &redact_url(&self.url))
+            .field("status", &self.status)
+            .field("authenticated", &self.authenticated)
+            .field("content_type", &self.content_type)
+            .field("body_bytes", &self.body_bytes)
+            // Captured content: lengths only (see Finding's Debug).
+            .field("excerpt_len", &self.excerpt.len())
+            .field("body_len", &self.body.len())
+            .field("body_truncated", &self.body_truncated)
+            .finish()
+    }
+}
+
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` signature
 fn is_false(value: &bool) -> bool {
     !*value
@@ -65,7 +100,8 @@ fn default_probe_method() -> String {
     "GET".to_owned()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `Debug` is manual and redacted (RUST-8), like its observations.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeEvidence {
     pub check: String,
     pub parameter: Option<String>,
@@ -77,6 +113,19 @@ pub struct ProbeEvidence {
     /// objects). Empty when a check has nothing to compare.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diff: Vec<String>,
+}
+
+impl fmt::Debug for ProbeEvidence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProbeEvidence")
+            .field("check", &self.check)
+            .field("parameter", &self.parameter)
+            .field("verdict", &self.verdict)
+            .field("observations", &self.observations)
+            .field("limitation_len", &self.limitation.len())
+            .field("diff_lines", &self.diff.len())
+            .finish()
+    }
 }
 
 impl ProbeEvidence {
@@ -176,5 +225,39 @@ impl ActiveCoverage {
                 .checks
                 .values()
                 .all(|check| check.not_executed == 0 && check.errors == 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RUST-8/ARCH-13: evidence `{:?}` shows shape, never the
+    /// captured excerpt/body canary or the URL token.
+    #[test]
+    fn debug_redacts_captured_content() {
+        let canary = "canary-evidence-secret";
+        let evidence = ProbeEvidence {
+            check: "bola".into(),
+            parameter: Some("id".into()),
+            verdict: EvidenceVerdict::Observed,
+            observations: vec![ResponseObservation {
+                role: "b".into(),
+                method: "GET".into(),
+                url: format!("https://x.test/api/1?token={canary}"),
+                status: 200,
+                authenticated: true,
+                content_type: "application/json".into(),
+                body_bytes: 42,
+                excerpt: canary.into(),
+                body: format!("{{\"secret\":\"{canary}\"}}"),
+                body_truncated: false,
+            }],
+            limitation: canary.into(),
+            diff: vec![canary.into()],
+        };
+        let shown = format!("{evidence:?}");
+        assert!(!shown.contains(canary), "{shown}");
+        assert!(shown.contains("bola") && shown.contains("200"), "{shown}");
     }
 }

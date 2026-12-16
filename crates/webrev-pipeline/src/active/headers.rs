@@ -1,6 +1,6 @@
 //! Security header and cookie observations.
 use super::client::vuln_finding;
-use webrev_core::{Confidence, Finding, SessionId};
+use webrev_core::{Confidence, Finding, SessionId, Severity};
 
 /// Missing `Content-Security-Policy` / `X-Content-Type-Options` /
 /// `X-Frame-Options` / (https-only) `Strict-Transport-Security`.
@@ -42,6 +42,7 @@ pub(super) fn check_security_headers(
             root,
             format!("missing security header(s): {}", missing.join(", ")),
             Confidence::High,
+            Severity::Low,
         ))
     }
 }
@@ -84,6 +85,7 @@ pub(super) fn check_cookie_flags(
                 root,
                 format!("cookie '{name}' missing {} flag(s)", flags.join("/")),
                 Confidence::High,
+                Severity::Low,
             ));
         }
     }

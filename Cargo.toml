@@ -15,8 +15,29 @@ members = [
 # cargo-fuzz targets are nightly-only and live in their own workspace.
 exclude = ["fuzz"]
 
+# Single source for lint policy: every crate inherits via
+# `[lints] workspace = true`. `unsafe_code` is forbidden workspace-wide
+# (no crate contains an unsafe block; verified by grep at introduction).
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"
+
 [workspace.package]
 version = "0.2.2"
+# Edition 2024 / resolver 3 deferred (RUST-11, tried 2026-12-16):
+# the workspace otherwise compiles under 2024, but
+# `std::env::set_var`/`remove_var` became unsafe there and the one
+# test using them (pipeline fetch `environment_proxy_is_never_inherited`)
+# would need the workspace's first `unsafe` block, against the
+# `unsafe_code = "forbid"` policy above. Migrate once that test is
+# refactored to a subprocess (or an explicit unsafe exception is
+# accepted). No rust-toolchain.toml on purpose: CI pins its gating
+# toolchain (RUST_TOOLCHAIN in .github/workflows), MSRV is
+# `rust-version` below, and a toolchain file would force a download
+# on every contributor machine that differs from both.
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
@@ -52,11 +73,14 @@ futures = "0.3.34"
 
 # --- extraction ---
 regex = "1.13.1"
+# Already in the lock as a regex dependency; direct use for the tech
+# fingerprinter's single-pass marker scan (PERF-6).
+aho-corasick = "1.1.5"
 lol_html = "3.0.1"
 # swc_core bundles swc_common / ecma_ast / ecma_parser / ecma_visit at
 # internally-aligned versions behind feature flags, which sidesteps the
 # notoriously fragile cross-crate version matching of the standalone swc crates.
-swc_core = { version = "85.1.1", features = ["ecma_parser", "ecma_ast", "ecma_visit", "common"] }
+swc_core = { version = "85.1.1", features = ["ecma_parser", "ecma_parser_typescript", "ecma_ast", "ecma_visit", "common"] }
 
 # --- network ---
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "gzip", "brotli", "json"] }

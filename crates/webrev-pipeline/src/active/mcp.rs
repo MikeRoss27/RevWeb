@@ -16,7 +16,7 @@ use super::transport::{ProbeClient, ProbeResponse};
 use serde_json::Value;
 use webrev_core::{
     Confidence, EvidenceVerdict, Finding, FindingKind, FindingStatus, ProbeEvidence, Provenance,
-    SessionId, Source,
+    SessionId, Severity, Source,
 };
 
 /// The MCP Streamable HTTP transport requires this exact `Accept` value;
@@ -141,6 +141,14 @@ fn tools_finding(
         },
         Provenance::new(Source::Active, None),
     );
+    // Producer-known severity (ARCH-9): capability exposure is
+    // Medium, a privileged-looking tool raises it to High — no
+    // longer re-derived by substring-matching the JSON summary.
+    finding.explicit_severity = Some(if privileged.is_empty() {
+        Severity::Medium
+    } else {
+        Severity::High
+    });
     finding.status = FindingStatus::Observed;
     finding.detectors.push("mcp_tool_exposure".into());
     finding.justification = format!(

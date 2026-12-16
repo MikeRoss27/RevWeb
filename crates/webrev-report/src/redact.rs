@@ -70,6 +70,19 @@ impl Masker {
                 // patterns once split into key and leaf, so judge the pair.
                 let mut changed = false;
                 for (key, leaf) in map.iter_mut() {
+                    // A numeric credential (`"password": 123456`) is not a
+                    // string leaf; judge the pair the same way and mask the
+                    // number when the name is a credential name. Counters
+                    // (`token_count`) and object ids do not match the pair
+                    // patterns and stay readable.
+                    if let Value::Number(number) = leaf {
+                        let pair = format!("{key}: {number}");
+                        if self.sanitizer.scrub(&pair) != pair {
+                            *leaf = Value::String("[REDACTED]".to_owned());
+                            changed = true;
+                            continue;
+                        }
+                    }
                     if let Value::String(text) = leaf {
                         let pair = format!("{key}: {text}");
                         if self.plain(text) == *text && self.sanitizer.scrub(&pair) != pair {
@@ -155,6 +168,33 @@ impl Masker {
         out
     }
 
+    /// Identifier-shaped field (detector, check, kind, role, summary
+    /// key): normal text masking plus any long mixed-case/digit run,
+    /// which in such a field can only be an embedded credential.
+    fn identifier(&self, raw: &str) -> String {
+        let masked = self.text(raw);
+        let mut out = String::with_capacity(masked.len());
+        let mut run = String::new();
+        let flush = |run: &mut String, out: &mut String| {
+            let credential_shaped = run.len() >= 16
+                && run.bytes().any(|b| b.is_ascii_digit())
+                && run.bytes().any(|b| b.is_ascii_lowercase())
+                && run.bytes().any(|b| b.is_ascii_uppercase());
+            out.push_str(if credential_shaped { "[REDACTED]" } else { run });
+            run.clear();
+        };
+        for c in masked.chars() {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~' | '+' | '/' | '=') {
+                run.push(c);
+            } else {
+                flush(&mut run, &mut out);
+                out.push(c);
+            }
+        }
+        flush(&mut run, &mut out);
+        out
+    }
+
     fn opt_url(&self, value: &mut Option<String>) {
         if let Some(v) = value {
             *v = self.url(v);
@@ -166,11 +206,15 @@ impl Masker {
     }
 
     fn evidence(&self, evidence: &mut ProbeEvidence) {
+        evidence.check = self.identifier(&evidence.check);
         if let Some(parameter) = &mut evidence.parameter {
             *parameter = self.text(parameter);
         }
         evidence.limitation = self.text(&evidence.limitation);
         for observation in &mut evidence.observations {
+            observation.role = self.identifier(&observation.role);
+            observation.method = self.identifier(&observation.method);
+            observation.content_type = self.identifier(&observation.content_type);
             observation.url = self.url(&observation.url);
             observation.excerpt = self.text(&observation.excerpt);
             observation.body = self.text(&observation.body);
@@ -212,12 +256,24 @@ impl Masker {
     }
 
     fn finding(&self, finding: &mut Finding) {
+        if let FindingKind::Other(kind) = &mut finding.kind {
+            *kind = self.identifier(kind);
+        }
+        for detector in &mut finding.detectors {
+            *detector = self.identifier(detector);
+        }
         self.opt_url(&mut finding.url);
         self.provenance(&mut finding.provenance);
         for provenance in &mut finding.provenances {
             self.provenance(provenance);
         }
         finding.justification = self.text(&finding.justification);
+        if let Some(evidence) = &mut finding.evidence {
+            self.evidence(evidence);
+        }
+        for evidence in &mut finding.additional_evidence {
+            self.evidence(evidence);
+        }
         if finding.kind == FindingKind::Secret {
             // `value` is the HMAC fingerprint and `plaintext` the detected
             // credential: both are the finding itself.
@@ -227,12 +283,6 @@ impl Masker {
         if let Some(plaintext) = &mut finding.plaintext {
             *plaintext = self.text(plaintext);
         }
-        if let Some(evidence) = &mut finding.evidence {
-            self.evidence(evidence);
-        }
-        for evidence in &mut finding.additional_evidence {
-            self.evidence(evidence);
-        }
     }
 
     fn endpoint(&self, endpoint: &mut Endpoint) {
@@ -241,6 +291,14 @@ impl Masker {
 
     fn mission(&self, mission: &mut Mission) {
         mission.name = self.text(&mission.name);
+        for rule in mission
+            .scope
+            .include
+            .iter_mut()
+            .chain(mission.scope.exclude.iter_mut())
+        {
+            *rule = self.text(rule);
+        }
         for seed in &mut mission.seeds {
             *seed = self.url(seed);
         }
@@ -259,6 +317,19 @@ impl SessionReport {
         let masker = Masker::new();
         let mut out = self.clone();
         masker.mission(&mut out.mission);
+        for map in [
+            &mut out.summary.by_kind,
+            &mut out.summary.by_confidence,
+            &mut out.summary.by_severity,
+            &mut out.summary.by_status,
+            &mut out.summary.endpoints_by_scope,
+            &mut out.summary.endpoints_by_evidence_tier,
+        ] {
+            let old = std::mem::take(map);
+            for (key, count) in old {
+                *map.entry(masker.identifier(&key)).or_insert(0) += count;
+            }
+        }
         out.endpoints.iter_mut().for_each(|e| masker.endpoint(e));
         out.findings.iter_mut().for_each(|f| masker.finding(f));
         out.redacted = true;

@@ -148,3 +148,68 @@ fn detects_gateway_from_specific_headers() {
     assert!(values.contains(&"AWS API Gateway (gateway)".into()));
     assert!(values.contains(&"Envoy (gateway)".into()));
 }
+
+fn detect_full(url: Option<&str>, body: &str, headers: Vec<(String, String)>) -> Vec<Finding> {
+    let input = ExtractInput::new(
+        SessionId::new(),
+        url.map(str::to_owned),
+        ContentKind::Html,
+        body,
+    )
+    .with_headers(headers);
+    TechExtractor::new().extract(&input)
+}
+
+#[test]
+fn weak_bare_word_mention_is_not_high_confidence() {
+    // A bare coined word in prose is a lead, not proof.
+    let findings = detect_full(None, "we migrated away from supabase last year", vec![]);
+    let supabase = findings
+        .iter()
+        .find(|f| f.value.starts_with("Supabase"))
+        .expect("still detected");
+    assert_eq!(supabase.confidence, Confidence::Low);
+
+    // The structural domain marker is High.
+    let findings = detect_full(
+        None,
+        "const c = createClient('https://xyz.supabase.co', k)",
+        vec![],
+    );
+    let supabase = findings
+        .iter()
+        .find(|f| f.value.starts_with("Supabase"))
+        .expect("detected");
+    assert_eq!(supabase.confidence, Confidence::High);
+}
+
+#[test]
+fn version_is_extracted_when_the_marker_carries_one() {
+    let findings = detect_full(
+        None,
+        r#"<script src="/jquery-3.7.1.min.js"></script><app ng-version="17.3.0"></app>"#,
+        vec![("Server".into(), "nginx/1.25.4".into())],
+    );
+    let values: Vec<&str> = findings.iter().map(|f| f.value.as_str()).collect();
+    assert!(
+        values.iter().any(|v| v.starts_with("jQuery 3.7.1")),
+        "got: {values:?}"
+    );
+    assert!(
+        values.iter().any(|v| v.starts_with("Angular 17.3.0")),
+        "got: {values:?}"
+    );
+    assert!(
+        values.iter().any(|v| v.starts_with("nginx 1.25.4")),
+        "got: {values:?}"
+    );
+    // No dotted number after the marker -> no invented version.
+    let findings = detect_full(Some("https://api.example/graphql"), "{}", vec![]);
+    assert!(
+        findings
+            .iter()
+            .all(|f| !f.value.chars().any(|c| c.is_ascii_digit())),
+        "got: {:?}",
+        findings.iter().map(|f| &f.value).collect::<Vec<_>>()
+    );
+}

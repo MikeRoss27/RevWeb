@@ -2,11 +2,10 @@
 use super::controller::Controller;
 use crate::events::UiEvent;
 use std::sync::Arc;
-use tokio::sync::mpsc::UnboundedSender;
 use webrev_pipeline::{run_active_scan, PipelineEvent};
 
 impl Controller {
-    pub(super) fn start_active(&self, ui_tx: UnboundedSender<UiEvent>) {
+    pub(super) fn start_active(&self, ui_tx: crate::events::UiSender) {
         let this = self.clone();
         let mission = Arc::clone(&self.mission);
         let opsec = Arc::clone(&self.opsec);
@@ -14,17 +13,19 @@ impl Controller {
         let cancel = self.cancel.clone();
         tokio::spawn(async move {
             let result: anyhow::Result<usize> = async {
-                let captured = storage.findings_by_session(mission.id).await?;
+                let captured = storage.findings_by_session(mission.id)?;
                 let endpoints = webrev_pipeline::active_targets(&mission, &captured);
                 let findings =
                     run_active_scan(&opsec, &mission.scope, mission.id, &endpoints, cancel).await?;
-                for finding in &findings {
-                    storage.insert_finding(finding).await?;
-                    let _ = ui_tx.send(UiEvent::Pipeline(PipelineEvent::Finding(Box::new(
-                        finding.clone(),
-                    ))));
+                let count = findings.len();
+                for finding in findings {
+                    let event = finding.clone();
+                    storage.insert_finding(finding)?;
+                    let _ = ui_tx
+                        .send_async(UiEvent::Pipeline(PipelineEvent::Finding(Box::new(event))))
+                        .await;
                 }
-                Ok(findings.len())
+                Ok(count)
             }
             .await;
             let message = match result {

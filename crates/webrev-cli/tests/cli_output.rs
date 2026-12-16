@@ -121,3 +121,91 @@ fn completions_are_generated_on_stdout() {
     success(&output);
     assert!(String::from_utf8_lossy(&output.stdout).contains("_webrev"));
 }
+
+/// BUG-1: a seed that cannot be fetched at all is not a clean scan: the
+/// report is still written, but the exit status is 4 (incomplete
+/// coverage), distinguishable in CI from success (0), runtime failure
+/// before any report (1), usage (2) and `--fail-on` findings (3).
+#[test]
+fn unreachable_seed_exits_4_and_still_writes_the_report() {
+    // A port nothing listens on.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let seed = format!("http://127.0.0.1:{port}/");
+    let dir = tempfile::tempdir().unwrap();
+    let output = cli(
+        dir.path(),
+        &[
+            "static",
+            "--seed",
+            &seed,
+            "--delay-min-ms",
+            "0",
+            "--delay-max-ms",
+            "0",
+            "--max-pages",
+            "1",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("incomplete"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(dir.path().join("webrev-report.json").exists());
+
+    // Incomplete coverage takes precedence over --fail-on.
+    let output = cli(
+        dir.path(),
+        &[
+            "static",
+            "--seed",
+            &seed,
+            "--delay-min-ms",
+            "0",
+            "--delay-max-ms",
+            "0",
+            "--max-pages",
+            "1",
+            "--fail-on",
+            "info",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
+}
+
+/// BUG-15: out-of-range numeric arguments are usage errors (exit 2),
+/// not panics or empty successful scans.
+#[test]
+fn out_of_range_numbers_exit_2() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["static", "--seed", "http://127.0.0.1/", "--max-pages", "0"],
+        vec![
+            "dynamic",
+            "--seed",
+            "http://127.0.0.1/",
+            "--duration-secs",
+            "999999999999",
+        ],
+        vec![
+            "static",
+            "--seed",
+            "http://127.0.0.1/",
+            "--max-concurrency",
+            "0",
+        ],
+    ] {
+        let output = cli(dir.path(), &args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+}

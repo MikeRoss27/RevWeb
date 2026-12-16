@@ -1,5 +1,8 @@
 // crates/webrev-tui/src/main.rs
 //! Thin binary wrapper around `webrev_tui::run`.
+// Justification: clap arg doc-comments double as `--help` text, where
+// backticks and angle brackets would be noise (same as the CLI crate).
+#![allow(clippy::doc_markdown)]
 
 use clap::Parser;
 use std::path::PathBuf;
@@ -43,7 +46,7 @@ async fn main() -> anyhow::Result<()> {
     let include = if args.scope.is_empty() {
         args.seeds
             .iter()
-            .filter_map(|s| Scope::host_of(s).map(str::to_owned))
+            .filter_map(|s| Scope::host_of(s))
             .collect()
     } else {
         args.scope
@@ -65,6 +68,11 @@ async fn main() -> anyhow::Result<()> {
         profile: MissionProfile::new(mission, opsec),
         report_path: args.report,
         redact_report: args.redact,
+        // The standalone TUI has no --explore flag yet; authenticated
+        // dynamic passes stay observation-only.
+        explore: false,
+        dom_invader: None,
+        duration_secs: 8,
     })
     .await
 }

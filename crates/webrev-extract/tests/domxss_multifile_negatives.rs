@@ -22,7 +22,11 @@ fn multifile_negatives_produce_no_dom_xss_flow() {
             .as_object()
             .expect("files")
             .iter()
-            .filter(|(path, _)| path.ends_with(".js"))
+            .filter(|(path, _)| {
+                std::path::Path::new(path)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("js"))
+            })
             .map(|(path, source)| {
                 ExtractInput::new(
                     session,

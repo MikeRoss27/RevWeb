@@ -5,19 +5,14 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::sync::{broadcast, mpsc::UnboundedSender};
+use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
-use webrev_browser::{run_dynamic, BrowserPool, BrowserProfile};
+use webrev_browser::{run_dynamic_with_report, BrowserPool, BrowserProfile};
 use webrev_core::{redact_url, Endpoint, Finding, FindingKind, Method, Mission, OpsecConfig};
 use webrev_extract::ExtractorRegistry;
-use webrev_pipeline::{
-    stages::{FetchStage, StaticExtractStage, StoreStage},
-    PipelineBuilder, PipelineEvent, StageContext,
-};
+use webrev_pipeline::{PipelineEvent, StageContext};
 use webrev_report::{RenderOptions, SessionReport};
 use webrev_storage::Storage;
-
-const DYNAMIC_DWELL: Duration = Duration::from_secs(8);
 
 /// Status line for a seed skipped because it is out of scope. Mirrors
 /// `webrev dynamic`'s `eprintln!("skip out-of-scope: {}", redact_url(seed))`:
@@ -46,15 +41,15 @@ pub(super) struct Controller {
     pub(super) cancel: CancellationToken,
     pub(super) report_path: PathBuf,
     pub(super) redact_report: bool,
+    pub(super) explore: bool,
+    pub(super) dom_invader: Option<bool>,
+    pub(super) duration_secs: u64,
 }
 
 impl Controller {
     /// Launch a static pipeline, forwarding its events into `ui_tx`.
-    pub(super) fn start_static(&self, ui_tx: UnboundedSender<UiEvent>) {
-        let builder = PipelineBuilder::new()
-            .add_stage(Arc::new(FetchStage::new()))
-            .add_stage(Arc::new(StaticExtractStage::new()))
-            .add_stage(Arc::new(StoreStage::new()));
+    pub(super) fn start_static(&self, ui_tx: crate::events::UiSender) {
+        let builder = webrev_pipeline::stages::static_pipeline();
         let mut events = builder.subscribe();
         let ctx = StageContext::new(
             Arc::clone(&self.mission),
@@ -69,12 +64,16 @@ impl Controller {
             loop {
                 match events.recv().await {
                     Ok(event) => {
-                        if forward_tx.send(UiEvent::Pipeline(event)).is_err() {
+                        if forward_tx
+                            .send_async(UiEvent::Pipeline(event))
+                            .await
+                            .is_err()
+                        {
                             break;
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
-                        if forward_tx.send(UiEvent::Lagged(n)).is_err() {
+                        if forward_tx.send_async(UiEvent::Lagged(n)).await.is_err() {
                             break;
                         }
                     }
@@ -99,17 +98,29 @@ impl Controller {
 
     /// Launch a dynamic scan of each in-scope seed, persisting and surfacing the
     /// findings as they complete.
-    pub(super) fn start_dynamic(&self, ui_tx: UnboundedSender<UiEvent>) {
+    pub(super) fn start_dynamic(&self, ui_tx: crate::events::UiSender) {
         let this = self.clone();
         let mission = Arc::clone(&self.mission);
         let opsec = Arc::clone(&self.opsec);
         let storage = Arc::clone(&self.storage);
         let cancel = self.cancel.clone();
+        let explore = self.explore;
+        let dom_invader = self.dom_invader;
+        let duration = Duration::from_secs(self.duration_secs);
 
         tokio::spawn(async move {
-            let profile = match BrowserProfile::from_opsec(&opsec)
-                .map(|p| p.with_scope(mission.scope.clone()))
-            {
+            let profile = match BrowserProfile::from_opsec(&opsec).map(|p| {
+                let p = p.with_scope(mission.scope.clone());
+                let p = if explore {
+                    p.with_interaction_policy(webrev_browser::InteractionPolicy::Explore)
+                } else {
+                    p
+                };
+                match dom_invader {
+                    Some(enabled) => p.with_dom_invader(enabled),
+                    None => p,
+                }
+            }) {
                 Ok(profile) => profile,
                 Err(e) => {
                     this.finish_scan(&ui_tx, format!("dynamic: profile error: {e}"))
@@ -122,31 +133,45 @@ impl Controller {
             let mut total = 0usize;
             for seed in &mission.seeds {
                 if !mission.scope.allows(seed) {
-                    let _ = ui_tx.send(UiEvent::Status(skip_out_of_scope_message(seed)));
+                    let _ = ui_tx
+                        .send_async(UiEvent::Status(skip_out_of_scope_message(seed)))
+                        .await;
                     continue;
                 }
-                match run_dynamic(
+                match run_dynamic_with_report(
                     &pool,
                     &profile,
                     seed,
-                    DYNAMIC_DWELL,
+                    duration,
                     mission.id,
                     cancel.clone(),
                 )
                 .await
                 {
-                    Ok(findings) => {
-                        for finding in &findings {
-                            let _ =
-                                record_dynamic_finding(storage.as_ref(), &mission, finding).await;
-                            let _ = ui_tx.send(UiEvent::Pipeline(PipelineEvent::Finding(
-                                Box::new(finding.clone()),
-                            )));
-                        }
+                    Ok(report) => {
+                        // Keep the coverage finding (refusals,
+                        // truncation, DOM Invader coverage) exactly as
+                        // the CLI dynamic pass stores it; dropping it
+                        // made a TUI report look cleaner than it was.
+                        let coverage =
+                            report.coverage_finding(mission.id, seed, profile.interaction_policy);
+                        let mut findings = report.findings;
+                        findings.push(coverage);
                         total += findings.len();
+                        for finding in findings {
+                            let event = finding.clone();
+                            let _ = record_dynamic_finding(storage.as_ref(), &mission, finding);
+                            let _ = ui_tx
+                                .send_async(UiEvent::Pipeline(PipelineEvent::Finding(Box::new(
+                                    event,
+                                ))))
+                                .await;
+                        }
                     }
                     Err(e) => {
-                        let _ = ui_tx.send(UiEvent::Status(dynamic_error_message(seed, &e)));
+                        let _ = ui_tx
+                            .send_async(UiEvent::Status(dynamic_error_message(seed, &e)))
+                            .await;
                     }
                 }
             }
@@ -160,9 +185,9 @@ impl Controller {
 
     /// Publish the bounded graph from stored evidence before releasing the UI
     /// to start another scan.
-    pub(super) async fn finish_scan(&self, ui_tx: &UnboundedSender<UiEvent>, message: String) {
+    pub(super) async fn finish_scan(&self, ui_tx: &crate::events::UiSender, message: String) {
         let result = async {
-            let report = self.session_report().await?;
+            let report = self.session_report()?;
             let graph = tokio::task::spawn_blocking(move || {
                 report.relation_graph(RenderOptions {
                     redact: true,
@@ -176,30 +201,30 @@ impl Controller {
 
         let message = match result {
             Ok(graph) => {
-                let _ = ui_tx.send(UiEvent::GraphUpdated(graph));
+                let _ = ui_tx.send_async(UiEvent::GraphUpdated(graph)).await;
                 message
             }
             Err(_) => format!("{message}; could not refresh graph"),
         };
-        let _ = ui_tx.send(UiEvent::ScanFinished(message));
+        let _ = ui_tx.send_async(UiEvent::ScanFinished(message)).await;
     }
 
     /// Export the report on a background task and report back with
     /// [`UiEvent::Exported`]. An existing file is only replaced when `overwrite`.
-    pub(super) fn spawn_export(&self, overwrite: bool, ui_tx: UnboundedSender<UiEvent>) {
+    pub(super) fn spawn_export(&self, overwrite: bool, ui_tx: crate::events::UiSender) {
         let this = self.clone();
         tokio::spawn(async move {
             let outcome = this
                 .export_report(overwrite)
                 .await
                 .unwrap_or_else(|e| ExportOutcome::Failed(e.to_string()));
-            let _ = ui_tx.send(UiEvent::Exported(outcome));
+            let _ = ui_tx.send_async(UiEvent::Exported(outcome)).await;
         });
     }
 
-    async fn session_report(&self) -> anyhow::Result<SessionReport> {
-        let findings = self.storage.findings_by_session(self.mission.id).await?;
-        let endpoints = self.storage.endpoints_by_session(self.mission.id).await?;
+    fn session_report(&self) -> anyhow::Result<SessionReport> {
+        let findings = self.storage.findings_by_session(self.mission.id)?;
+        let endpoints = self.storage.endpoints_by_session(self.mission.id)?;
         Ok(SessionReport::build(
             (*self.mission).clone(),
             findings,
@@ -210,7 +235,7 @@ impl Controller {
     /// Build the JSON report for the current session and write it without
     /// blocking the event loop.
     pub(super) async fn export_report(&self, overwrite: bool) -> anyhow::Result<ExportOutcome> {
-        let report = self.session_report().await?;
+        let report = self.session_report()?;
         let json = report.export_json(self.redact_report)?;
         let path = self.report_path.clone();
         let written = {
@@ -236,51 +261,66 @@ impl Controller {
     }
 }
 
-async fn record_dynamic_finding(
+fn record_dynamic_finding(
     storage: &dyn Storage,
     mission: &Mission,
-    finding: &Finding,
+    finding: Finding,
 ) -> webrev_core::Result<()> {
-    storage.insert_finding(finding).await?;
-    if let Some(url) = finding
-        .url
-        .as_deref()
-        .filter(|_| finding.kind == FindingKind::Endpoint)
-    {
-        let method = finding
-            .value
-            .split_whitespace()
-            .next()
-            .map_or(Method::Unknown, Method::parse);
-        let endpoint = Endpoint::new(url, method, finding.provenance.source)
-            .with_scope(mission.scope.classify(url));
-        storage.insert_endpoint(mission.id, &endpoint).await?;
+    if finding.kind == FindingKind::Endpoint {
+        if let Some(url) = finding.url.as_deref() {
+            let method = finding
+                .value
+                .split_whitespace()
+                .next()
+                .map_or(Method::Unknown, Method::parse);
+            let endpoint = Endpoint::new(url, method, finding.provenance.source)
+                .with_scope(mission.scope.classify(url));
+            storage.insert_endpoint(mission.id, endpoint)?;
+        }
     }
-    Ok(())
+    storage.insert_finding(finding)
 }
 
-/// Write `bytes` to `path`. Without `overwrite` the file is created exclusively
-/// (`Ok(false)` if it exists, no race); with it the data goes to a sibling
-/// temp file that is renamed over the target, so a failure never truncates an
-/// existing report.
+/// Write `bytes` to `path` (raw reports hold captured credentials).
+/// Without `overwrite` the file is created exclusively (`Ok(false)` if it
+/// exists, no race, symlink not followed); with it the data goes to an
+/// unpredictable sibling temp file created exclusively with owner-only
+/// permissions and renamed over the target, so a failure never truncates an
+/// existing report and a planted symlink (at the target or the temp name)
+/// is never written through. On Unix the result is `0600`.
 fn write_report(path: &Path, bytes: &[u8], overwrite: bool) -> std::io::Result<bool> {
     use std::io::Write;
+    fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path)
+    }
     if overwrite {
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, bytes)?;
+        let tmp = path.with_extension(format!(
+            "tmp-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let mut file = create_owner_only(&tmp)?;
+        if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        drop(file);
         if let Err(e) = std::fs::rename(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
         return Ok(true);
     }
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
+    match create_owner_only(path) {
         Ok(mut file) => {
             file.write_all(bytes)?;
             Ok(true)
@@ -300,7 +340,7 @@ mod redaction_tests {
     async fn graph_recognizes_stored_browser_endpoints_and_masks_urls() {
         let mission = Mission::new("graph", Scope::new(vec!["app.test".into()], vec![]), vec![]);
         let storage = Arc::new(InMemoryStorage::new());
-        storage.create_session(&mission).await.unwrap();
+        storage.create_session(&mission).unwrap();
         let page = "https://app.test/dashboard";
         for token in ["dummy-credential-a", "dummy-credential-b"] {
             let endpoint = Endpoint::new(
@@ -313,9 +353,7 @@ mod redaction_tests {
                 Source::Browser,
                 Some(page.into()),
             ));
-            record_dynamic_finding(storage.as_ref(), &mission, &finding)
-                .await
-                .unwrap();
+            record_dynamic_finding(storage.as_ref(), &mission, finding).unwrap();
         }
         let controller = Controller {
             mission: Arc::new(mission),
@@ -325,8 +363,11 @@ mod redaction_tests {
             cancel: CancellationToken::new(),
             report_path: PathBuf::new(),
             redact_report: false,
+            explore: false,
+            dom_invader: None,
+            duration_secs: 8,
         };
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::events::ui_channel();
         controller.finish_scan(&tx, "done".to_owned()).await;
         let UiEvent::GraphUpdated(graph) = rx.try_recv().unwrap() else {
             panic!("expected graph before scan completion");

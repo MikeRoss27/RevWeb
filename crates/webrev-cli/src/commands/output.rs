@@ -11,11 +11,11 @@
 //! cannot restyle a line.
 use crate::term::{fit_end, fit_middle};
 use std::io::IsTerminal;
+use webrev_core::color::{self, ColorMode};
 use webrev_core::{
     model::triage::terminal_text, redact_url, Finding, FindingKind, FindingStatus, Severity,
 };
 use webrev_report::SessionReport;
-use webrev_tui::color::{self, ColorMode};
 
 /// How much of the view to show.
 #[derive(Clone, Copy, Debug)]
@@ -492,7 +492,7 @@ mod tests {
             .map(|(kind, value)| {
                 Finding::new(
                     session_id,
-                    *kind,
+                    kind.clone(),
                     None,
                     *value,
                     Confidence::High,

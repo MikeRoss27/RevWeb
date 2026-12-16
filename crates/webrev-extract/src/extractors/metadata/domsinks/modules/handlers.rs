@@ -135,7 +135,7 @@ pub(super) fn exported_function(
     }
     // `function f(){} ... export {f as exported_name}`: the re-exported local
     // must itself be a plain top-level function declaration.
-    for (exported, local) in exported_locals(&parsed.module) {
+    for (exported, local) in exported_locals(parsed.module) {
         if exported != exported_name {
             continue;
         }

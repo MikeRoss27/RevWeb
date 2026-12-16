@@ -36,6 +36,7 @@ mod tests;
 use access::{check_idor, has_query_credentials};
 use crlf::check_crlf;
 use expression::check_expressions;
+use futures::stream::{FuturesUnordered, StreamExt};
 use graphql::{check_graphql_introspection, is_graphql_endpoint};
 use injection::{check_open_redirect, check_param_fuzz, redirect_parameter};
 use mcp::{check_mcp_tool_exposure, is_mcp_endpoint};
@@ -58,6 +59,7 @@ const MAX_TARGETS_PER_CHECK: usize = 15;
 
 /// GET-shaped checks only; GET handlers themselves may have side effects.
 /// Each run includes a `ScanCoverage` record, even if no weakness was observed.
+#[allow(clippy::too_many_lines)] // orchestration: origins/endpoints/checks wiring
 pub async fn run_active_scan(
     opsec: &OpsecConfig,
     scope: &Scope,
@@ -86,42 +88,99 @@ pub async fn run_active_scan(
         }
         origins.insert(origin);
     }
-    let mut takeover = 0;
-    for origin in &origins {
-        if client.stopped() {
-            break;
-        }
-        let found = check_origin(&client, origin, session).await;
-        client.record_check("origin", found.len());
-        findings.extend(found);
-        if let Some(url) = api_by_origin.get(origin) {
-            let found = check_cors(&client, url, session).await;
-            client.record_check("api_cors", usize::from(found.is_some()));
-            findings.extend(found);
-        }
-        if takeover < MAX_TARGETS_PER_CHECK && !client.stopped() {
-            takeover += 1;
-            let found = check_subdomain_takeover(&client, origin, session).await;
-            client.record_check("subdomain_takeover", usize::from(found.is_some()));
-            findings.extend(found);
-        } else if takeover >= MAX_TARGETS_PER_CHECK {
-            client.update(|c| c.target_limit_reached = true);
-        }
+    // Parallelism (PERF-5): checks for different origins/endpoints run
+    // concurrently, bounded by `max_concurrency` both as task window
+    // here and as wire semaphore + global pacing gate in ProbeClient.
+    // Budget slots are allocated deterministically up front (same order
+    // and caps as the old serial scan), and findings are reassembled in
+    // origin/endpoint order, so the report does not depend on timing.
+    let degree = opsec.max_concurrency.max(1);
+    let origins: Vec<String> = origins.into_iter().collect();
+    if origins.len() > MAX_TARGETS_PER_CHECK {
+        client.update(|c| c.target_limit_reached = true);
     }
+    let origin_work: Vec<_> = origins
+        .iter()
+        .enumerate()
+        .map(|(index, origin)| {
+            (
+                origin.clone(),
+                api_by_origin.get(origin).cloned(),
+                index < MAX_TARGETS_PER_CHECK,
+            )
+        })
+        .collect();
+    findings.extend(
+        run_windowed(degree, origin_work, |(origin, api_url, takeover)| {
+            let client = &client;
+            async move {
+                let mut found_all = Vec::new();
+                if client.stopped() {
+                    return found_all;
+                }
+                let found = client
+                    .recorded("origin", check_origin(client, &origin, session), |f| {
+                        f.len()
+                    })
+                    .await;
+                found_all.extend(found);
+                if let Some(url) = &api_url {
+                    let found = client
+                        .recorded("api_cors", check_cors(client, url, session), |f| {
+                            usize::from(f.is_some())
+                        })
+                        .await;
+                    found_all.extend(found);
+                }
+                if takeover && !client.stopped() {
+                    let found = client
+                        .recorded(
+                            "subdomain_takeover",
+                            check_subdomain_takeover(client, &origin, session),
+                            |f| usize::from(f.is_some()),
+                        )
+                        .await;
+                    found_all.extend(found);
+                }
+                found_all
+            }
+        })
+        .await,
+    );
+
+    // Deterministic per-check budget allocation in endpoint order.
     let mut budget = Budget::default();
-    for ep in eligible {
-        if client.stopped() {
-            break;
-        }
+    let mut plans = Vec::with_capacity(eligible.len());
+    for ep in &eligible {
         let all_params = query_parameters(&ep.url);
-        let params = &all_params[..all_params.len().min(opsec.active.max_parameters)];
+        let params: Vec<(String, String)> = all_params
+            .iter()
+            .take(opsec.active.max_parameters)
+            .cloned()
+            .collect();
         if params.len() != all_params.len() {
             client.update(|c| c.parameter_limit_reached = true);
         }
-        findings
-            .extend(classic_checks(&client, opsec, &ep.url, params, &mut budget, session).await);
-        findings.extend(recon_checks(&client, &ep.url, params, &mut budget, session).await);
+        let plan = Plan::allocate(&mut budget, opsec, &ep.url, &params);
+        if plan.denied {
+            client.update(|c| c.target_limit_reached = true);
+        }
+        plans.push((ep.url.clone(), params, plan));
     }
+    findings.extend(
+        run_windowed(degree, plans, |(url, params, plan)| {
+            let client = &client;
+            async move {
+                if client.stopped() {
+                    return Vec::new();
+                }
+                let mut found = classic_checks(client, opsec, &url, &params, &plan, session).await;
+                found.extend(recon_checks(client, &url, &params, &plan, session).await);
+                found
+            }
+        })
+        .await,
+    );
     for check in [
         "origin",
         "api_cors",
@@ -147,7 +206,7 @@ pub async fn run_active_scan(
     Ok(findings)
 }
 
-/// Per-endpoint target counters, so each check is independently capped at
+/// Per-check target counters, so each check is independently capped at
 /// `MAX_TARGETS_PER_CHECK` across the whole scan.
 #[derive(Default)]
 struct Budget {
@@ -164,66 +223,162 @@ struct Budget {
     mcp: usize,
 }
 
+/// Which checks one endpoint may run, allocated from the shared budget
+/// in deterministic endpoint order before any parallelism starts.
+#[derive(Default, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // per-check budget plan flags
+struct Plan {
+    redirects: bool,
+    fuzz: bool,
+    expressions: bool,
+    timing: bool,
+    access: bool,
+    crlf: bool,
+    traversal: bool,
+    ssrf: bool,
+    pollution: bool,
+    graphql: bool,
+    mcp: bool,
+    /// A wanted check was denied by its per-check cap.
+    denied: bool,
+}
+
+impl Plan {
+    fn allocate(
+        budget: &mut Budget,
+        opsec: &OpsecConfig,
+        url: &str,
+        params: &[(String, String)],
+    ) -> Self {
+        fn take(counter: &mut usize, denied: &mut bool) -> bool {
+            if *counter < MAX_TARGETS_PER_CHECK {
+                *counter += 1;
+                true
+            } else {
+                *denied = true;
+                false
+            }
+        }
+        let mut plan = Plan::default();
+        if redirect_parameter(params).is_some() {
+            plan.redirects = take(&mut budget.redirects, &mut plan.denied);
+        }
+        if !params.is_empty() {
+            plan.fuzz = take(&mut budget.fuzz, &mut plan.denied);
+            plan.expressions = take(&mut budget.expressions, &mut plan.denied);
+            if opsec.active.allow_timing_probes {
+                plan.timing = take(&mut budget.timing, &mut plan.denied);
+            }
+            plan.crlf = take(&mut budget.crlf, &mut plan.denied);
+            if has_file_param(params) {
+                plan.traversal = take(&mut budget.traversal, &mut plan.denied);
+            }
+            if has_url_param(params) {
+                plan.ssrf = take(&mut budget.ssrf, &mut plan.denied);
+            }
+        }
+        if !opsec.auth.is_empty() && has_identifier_segment(url) && !has_query_credentials(url) {
+            plan.access = take(&mut budget.access, &mut plan.denied);
+        }
+        plan.pollution = take(&mut budget.pollution, &mut plan.denied);
+        if is_graphql_endpoint(url) {
+            plan.graphql = take(&mut budget.graphql, &mut plan.denied);
+        }
+        if is_mcp_endpoint(url) {
+            plan.mcp = take(&mut budget.mcp, &mut plan.denied);
+        }
+        plan
+    }
+}
+
+/// Run `work` over `items` with at most `degree` futures in flight,
+/// returning findings flattened in item order.
+async fn run_windowed<T, F, Fut>(degree: usize, items: Vec<T>, mut work: F) -> Vec<Finding>
+where
+    F: FnMut(T) -> Fut,
+    Fut: std::future::Future<Output = Vec<Finding>>,
+{
+    let mut pending = items.into_iter().enumerate();
+    let mut in_flight = FuturesUnordered::new();
+    let mut done: BTreeMap<usize, Vec<Finding>> = BTreeMap::new();
+    loop {
+        while in_flight.len() < degree {
+            let Some((seq, item)) = pending.next() else {
+                break;
+            };
+            let fut = work(item);
+            in_flight.push(async move { (seq, fut.await) });
+        }
+        let Some((seq, findings)) = in_flight.next().await else {
+            break;
+        };
+        done.insert(seq, findings);
+    }
+    done.into_values().flatten().collect()
+}
+
 /// The original SQLi/XSS/open-redirect/SSTI/IDOR checks for one endpoint.
 async fn classic_checks(
     client: &ProbeClient<'_>,
     opsec: &OpsecConfig,
     url: &str,
     params: &[(String, String)],
-    budget: &mut Budget,
+    plan: &Plan,
     session: SessionId,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
-    if let Some(index) = redirect_parameter(params) {
-        if budget.redirects < MAX_TARGETS_PER_CHECK {
-            budget.redirects += 1;
-            let found = check_open_redirect(client, url, index, &params[index].0, session).await;
-            client.record_check("open_redirect", usize::from(found.is_some()));
+    if plan.redirects {
+        if let Some(index) = redirect_parameter(params) {
+            let found = client
+                .recorded(
+                    "open_redirect",
+                    check_open_redirect(client, url, index, &params[index].0, session),
+                    |f| usize::from(f.is_some()),
+                )
+                .await;
             findings.extend(found);
-        } else {
-            client.update(|c| c.target_limit_reached = true);
         }
     }
-    if !params.is_empty() {
-        if budget.fuzz < MAX_TARGETS_PER_CHECK {
-            budget.fuzz += 1;
-            let found = check_param_fuzz(client, url, params, session).await;
-            client.record_check("parameter_fuzz", found.len());
-            findings.extend(found);
-        } else {
-            client.update(|c| c.target_limit_reached = true);
-        }
-        if budget.expressions < MAX_TARGETS_PER_CHECK && !client.stopped() {
-            budget.expressions += 1;
-            let found = check_expressions(client, url, params, session).await;
-            client.record_check("template_arithmetic", found.len());
-            findings.extend(found);
-        } else if budget.expressions >= MAX_TARGETS_PER_CHECK {
-            client.update(|c| c.target_limit_reached = true);
-        }
-        if opsec.active.allow_timing_probes {
-            if budget.timing < MAX_TARGETS_PER_CHECK && !client.stopped() {
-                budget.timing += 1;
-                let found = check_timing_injection(client, url, params, session).await;
-                client.record_check("timing_injection", found.len());
-                findings.extend(found);
-            } else if budget.timing >= MAX_TARGETS_PER_CHECK {
-                client.update(|c| c.target_limit_reached = true);
-            }
-        }
+    if plan.fuzz {
+        let found = client
+            .recorded(
+                "parameter_fuzz",
+                check_param_fuzz(client, url, params, session),
+                Vec::len,
+            )
+            .await;
+        findings.extend(found);
+    }
+    if plan.expressions && !client.stopped() {
+        let found = client
+            .recorded(
+                "template_arithmetic",
+                check_expressions(client, url, params, session),
+                Vec::len,
+            )
+            .await;
+        findings.extend(found);
+    }
+    if plan.timing && !client.stopped() {
+        let found = client
+            .recorded(
+                "timing_injection",
+                check_timing_injection(client, url, params, session),
+                Vec::len,
+            )
+            .await;
+        findings.extend(found);
     }
     if !opsec.auth.is_empty() && has_identifier_segment(url) && has_query_credentials(url) {
         client.update(|c| c.skipped_query_auth += 1);
     }
-    if !opsec.auth.is_empty() && has_identifier_segment(url) && !has_query_credentials(url) {
-        if budget.access < MAX_TARGETS_PER_CHECK && !client.stopped() {
-            budget.access += 1;
-            let found = check_idor(client, url, session).await;
-            client.record_check("anonymous_access", usize::from(found.is_some()));
-            findings.extend(found);
-        } else if budget.access >= MAX_TARGETS_PER_CHECK {
-            client.update(|c| c.target_limit_reached = true);
-        }
+    if plan.access && !client.stopped() {
+        let found = client
+            .recorded("anonymous_access", check_idor(client, url, session), |f| {
+                usize::from(f.is_some())
+            })
+            .await;
+        findings.extend(found);
     }
     findings
 }
@@ -234,67 +389,69 @@ async fn recon_checks(
     client: &ProbeClient<'_>,
     url: &str,
     params: &[(String, String)],
-    budget: &mut Budget,
+    plan: &Plan,
     session: SessionId,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
-    if !params.is_empty() {
-        if budget.crlf < MAX_TARGETS_PER_CHECK && !client.stopped() {
-            budget.crlf += 1;
-            let found = check_crlf(client, url, params, session).await;
-            client.record_check("crlf_injection", found.len());
-            findings.extend(found);
-        } else if budget.crlf >= MAX_TARGETS_PER_CHECK {
-            client.update(|c| c.target_limit_reached = true);
-        }
-        if has_file_param(params) {
-            if budget.traversal < MAX_TARGETS_PER_CHECK && !client.stopped() {
-                budget.traversal += 1;
-                let found = check_path_traversal(client, url, params, session).await;
-                client.record_check("path_traversal", found.len());
-                findings.extend(found);
-            } else if budget.traversal >= MAX_TARGETS_PER_CHECK {
-                client.update(|c| c.target_limit_reached = true);
-            }
-        }
-        if has_url_param(params) {
-            if budget.ssrf < MAX_TARGETS_PER_CHECK && !client.stopped() {
-                budget.ssrf += 1;
-                let found = check_ssrf(client, url, params, session).await;
-                client.record_check("ssrf_signal", found.len());
-                findings.extend(found);
-            } else if budget.ssrf >= MAX_TARGETS_PER_CHECK {
-                client.update(|c| c.target_limit_reached = true);
-            }
-        }
-    }
-    if budget.pollution < MAX_TARGETS_PER_CHECK && !client.stopped() {
-        budget.pollution += 1;
-        let found = check_prototype_pollution(client, url, session).await;
-        client.record_check("prototype_pollution", usize::from(found.is_some()));
+    if plan.crlf && !client.stopped() {
+        let found = client
+            .recorded(
+                "crlf_injection",
+                check_crlf(client, url, params, session),
+                Vec::len,
+            )
+            .await;
         findings.extend(found);
-    } else if budget.pollution >= MAX_TARGETS_PER_CHECK {
-        client.update(|c| c.target_limit_reached = true);
     }
-    if is_graphql_endpoint(url) {
-        if budget.graphql < MAX_TARGETS_PER_CHECK && !client.stopped() {
-            budget.graphql += 1;
-            let found = check_graphql_introspection(client, url, session).await;
-            client.record_check("graphql_introspection", found.len());
-            findings.extend(found);
-        } else if budget.graphql >= MAX_TARGETS_PER_CHECK {
-            client.update(|c| c.target_limit_reached = true);
-        }
+    if plan.traversal && !client.stopped() {
+        let found = client
+            .recorded(
+                "path_traversal",
+                check_path_traversal(client, url, params, session),
+                Vec::len,
+            )
+            .await;
+        findings.extend(found);
     }
-    if is_mcp_endpoint(url) {
-        if budget.mcp < MAX_TARGETS_PER_CHECK && !client.stopped() {
-            budget.mcp += 1;
-            let found = check_mcp_tool_exposure(client, url, session).await;
-            client.record_check("mcp_tool_exposure", usize::from(found.is_some()));
-            findings.extend(found);
-        } else if budget.mcp >= MAX_TARGETS_PER_CHECK {
-            client.update(|c| c.target_limit_reached = true);
-        }
+    if plan.ssrf && !client.stopped() {
+        let found = client
+            .recorded(
+                "ssrf_signal",
+                check_ssrf(client, url, params, session),
+                Vec::len,
+            )
+            .await;
+        findings.extend(found);
+    }
+    if plan.pollution && !client.stopped() {
+        let found = client
+            .recorded(
+                "prototype_pollution",
+                check_prototype_pollution(client, url, session),
+                |f| usize::from(f.is_some()),
+            )
+            .await;
+        findings.extend(found);
+    }
+    if plan.graphql && !client.stopped() {
+        let found = client
+            .recorded(
+                "graphql_introspection",
+                check_graphql_introspection(client, url, session),
+                Vec::len,
+            )
+            .await;
+        findings.extend(found);
+    }
+    if plan.mcp && !client.stopped() {
+        let found = client
+            .recorded(
+                "mcp_tool_exposure",
+                check_mcp_tool_exposure(client, url, session),
+                |f| usize::from(f.is_some()),
+            )
+            .await;
+        findings.extend(found);
     }
     findings
 }

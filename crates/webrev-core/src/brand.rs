@@ -2,9 +2,11 @@
 //! webrev brand assets: palette and block-character art.
 //!
 //! One place for everything the terminal needs to look like webrev, shared by
-//! the TUI and the `webrev` CLI banner (the CLI already depends on this
-//! crate). Pure data and layout: no I/O, no terminal types, so each front end
-//! maps [`Tone`] onto its own styling.
+//! the TUI and the `webrev` CLI banner. It lives in `webrev-core`
+//! (ARCH-14) so the CLI does not depend on the TUI crate (and
+//! ratatui) just for branding. Pure data and layout: no I/O, no
+//! terminal types, so each front end maps [`Tone`] onto its own
+//! styling.
 //!
 //! The symbol is study C1 ("Shifted tool"): a 17×16 pixel raster of the SVG's
 //! four rectangles, packed two pixels per cell with half blocks (`▀ ▄ █`) so a
