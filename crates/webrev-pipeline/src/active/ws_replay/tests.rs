@@ -372,7 +372,10 @@ async fn cross_account_identical_response_is_reported_as_idor_signal() {
         .find(|f| f.kind == FindingKind::Idor)
         .expect("the echo server answers both accounts identically for the same frame");
     assert_eq!(signal.status, FindingStatus::Suspicious);
-    assert!(!signal.evidence.as_ref().unwrap().diff.is_empty());
+    assert_ne!(
+        signal.evidence.as_ref().unwrap().diff,
+        [] as [std::string::String; 0]
+    );
 }
 
 #[tokio::test]
@@ -477,7 +480,7 @@ async fn ping_drip_does_not_extend_response_window() {
     )
     .await
     .unwrap();
-    assert!(responses.is_empty());
+    assert_eq!(responses, [] as [std::string::String; 0]);
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "window must be an absolute deadline, took {:?}",

@@ -222,8 +222,14 @@ mod tests {
     fn minimal_account_file_deserializes() {
         let auth: AuthConfig = serde_json::from_str(r#"{"bearer":"test-token"}"#).unwrap();
         assert_eq!(auth.bearer.as_deref(), Some("test-token"));
-        assert!(auth.headers.is_empty());
-        assert!(auth.cookies.is_empty());
+        assert_eq!(
+            auth.headers,
+            [] as [(std::string::String, std::string::String); 0]
+        );
+        assert_eq!(
+            auth.cookies,
+            [] as [(std::string::String, std::string::String); 0]
+        );
     }
     #[test]
     fn validate_rejects_malformed_headers_cookies_and_bearer() {

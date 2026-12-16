@@ -213,15 +213,17 @@ mod destructive_link_tests {
     #[test]
     fn discovery_capture_is_capped_and_drops_are_counted() {
         let re = Regex::new(r#"href="([^"]+)""#).unwrap();
-        let html = (0..MAX_DISCOVERED_PER_PATTERN + 10)
-            .map(|i| format!(r#"<a href="/p{i}">x</a>"#))
-            .collect::<String>();
+        let html = (0..MAX_DISCOVERED_PER_PATTERN + 10).fold(String::new(), |mut acc, i| {
+            use std::fmt::Write as _;
+            let _ = write!(acc, r#"<a href="/p{i}">x</a>"#);
+            acc
+        });
         let (found, dropped) = capture_group1_capped(&re, &html);
         assert_eq!(found.len(), MAX_DISCOVERED_PER_PATTERN);
         assert_eq!(dropped, 10);
         let huge = format!(r#"<a href="/{}">x</a>"#, "a".repeat(9000));
         let (found, dropped) = capture_group1_capped(&re, &huge);
-        assert!(found.is_empty());
+        assert_eq!(found, [] as [std::string::String; 0]);
         assert_eq!(dropped, 1);
     }
 
@@ -311,6 +313,9 @@ mod destructive_link_tests {
                 "../lib/util.cjs",
             ]
         );
-        assert!(discover_js_assets("const x = 1;").is_empty());
+        assert_eq!(
+            discover_js_assets("const x = 1;"),
+            [] as [std::string::String; 0]
+        );
     }
 }

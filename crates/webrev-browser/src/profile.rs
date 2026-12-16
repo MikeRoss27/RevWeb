@@ -259,6 +259,34 @@ impl BrowserProfile {
     }
 }
 
+/// Extra Chromium flags for a launch, as `(key, Option<value>)` pairs
+/// (chromiumoxide prepends `--` itself).
+///
+/// When a proxy is configured — in practice always, since the pool routes
+/// the browser through the scoped egress proxy — WebRTC and QUIC are
+/// pinned to the proxy path: WebRTC's non-proxied UDP would reveal the
+/// real IP and reach destinations outside the egress boundary, and QUIC
+/// (UDP) cannot traverse the HTTP proxy at all, so it is disabled rather
+/// than allowed to bypass it. DNS prefetch is off for the same reason:
+/// name resolution belongs to the proxy. Without a proxy none of this
+/// applies and navigation is unchanged.
+fn launch_args(proxy: Option<&str>) -> Vec<(&'static str, Option<String>)> {
+    let Some(proxy) = proxy else {
+        return Vec::new();
+    };
+    vec![
+        ("proxy-server", Some(proxy.to_owned())),
+        ("proxy-bypass-list", Some("<-loopback>".to_owned())),
+        (
+            "force-webrtc-ip-handling-policy",
+            Some("disable_non_proxied_udp".to_owned()),
+        ),
+        ("enforce-webrtc-ip-permission-check", None),
+        ("disable-quic", None),
+        ("dns-prefetch-disable", None),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,32 +371,4 @@ mod tests {
         assert!(script.contains("en-US"));
         assert!(profile.path().exists());
     }
-}
-
-/// Extra Chromium flags for a launch, as `(key, Option<value>)` pairs
-/// (chromiumoxide prepends `--` itself).
-///
-/// When a proxy is configured — in practice always, since the pool routes
-/// the browser through the scoped egress proxy — WebRTC and QUIC are
-/// pinned to the proxy path: WebRTC's non-proxied UDP would reveal the
-/// real IP and reach destinations outside the egress boundary, and QUIC
-/// (UDP) cannot traverse the HTTP proxy at all, so it is disabled rather
-/// than allowed to bypass it. DNS prefetch is off for the same reason:
-/// name resolution belongs to the proxy. Without a proxy none of this
-/// applies and navigation is unchanged.
-fn launch_args(proxy: Option<&str>) -> Vec<(&'static str, Option<String>)> {
-    let Some(proxy) = proxy else {
-        return Vec::new();
-    };
-    vec![
-        ("proxy-server", Some(proxy.to_owned())),
-        ("proxy-bypass-list", Some("<-loopback>".to_owned())),
-        (
-            "force-webrtc-ip-handling-policy",
-            Some("disable_non_proxied_udp".to_owned()),
-        ),
-        ("enforce-webrtc-ip-permission-check", None),
-        ("disable-quic", None),
-        ("dns-prefetch-disable", None),
-    ]
 }

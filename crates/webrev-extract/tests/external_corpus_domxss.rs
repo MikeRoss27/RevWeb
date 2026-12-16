@@ -24,8 +24,7 @@ fn corpus_dir() -> PathBuf {
 
 fn cache_dir() -> PathBuf {
     std::env::var_os("WEBREV_EXTERNAL_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| corpus_dir().join("cache"))
+        .map_or_else(|| corpus_dir().join("cache"), PathBuf::from)
 }
 
 fn kind_for(path: &Path) -> Option<ContentKind> {
@@ -96,7 +95,7 @@ fn external_corpus_dom_xss_diagnostic() {
             );
             let started = Instant::now();
             let outcome = catch_unwind(AssertUnwindSafe(|| registry.run(&input)));
-            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             match outcome {
                 Ok(all) => {
                     let flows: Vec<_> = all
@@ -136,8 +135,7 @@ fn external_corpus_dom_xss_diagnostic() {
         "cases": cases,
     });
     let out = std::env::var_os("WEBREV_EXTERNAL_RESULTS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| corpus_dir().join("results.json"));
+        .map_or_else(|| corpus_dir().join("results.json"), PathBuf::from);
     std::fs::write(&out, serde_json::to_string_pretty(&results).unwrap() + "\n")
         .expect("write results");
     eprintln!("wrote {} ({} cases)", out.display(), ids.len());

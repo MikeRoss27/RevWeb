@@ -21,7 +21,7 @@ fn default_scans_export_plaintext_without_any_database() {
         assert!(report.findings.iter().any(|finding| {
             finding.kind == FindingKind::Secret && finding.plaintext.as_deref() == Some(SECRET)
         }));
-        assert!(!report.endpoints.is_empty());
+        assert_ne!(report.endpoints, [] as [webrev_core::Endpoint; 0]);
         assert_eq!(files(dir.path()), vec!["webrev-report.json"]);
     }
 }
@@ -35,7 +35,7 @@ fn no_report_shows_secrets_and_leaves_no_files() {
     let output = cli(dir.path(), &args);
     success(&output);
     assert!(String::from_utf8_lossy(&output.stdout).contains(SECRET));
-    assert!(files(dir.path()).is_empty());
+    assert_eq!(files(dir.path()), [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn standalone_active_exports_without_database() {
     let report: SessionReport =
         serde_json::from_slice(&std::fs::read(dir.path().join("webrev-report.json")).unwrap())
             .unwrap();
-    assert!(!report.findings.is_empty());
+    assert_ne!(report.findings, [] as [webrev_core::Finding; 0]);
     assert_eq!(files(dir.path()), vec!["webrev-report.json"]);
 }
 
@@ -138,7 +138,7 @@ fn removed_options_are_rejected_and_missing_report_creates_nothing() {
         assert!(!output.status.success());
     }
     assert!(!cli(dir.path(), &["report"]).status.success());
-    assert!(files(dir.path()).is_empty());
+    assert_eq!(files(dir.path()), [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn zero_active_budget_is_wired_to_json_coverage_without_disk_output() {
         .unwrap();
     assert_eq!(coverage.requests, 0);
     assert!(coverage.budget_exhausted && !coverage.complete());
-    assert!(files(dir.path()).is_empty());
+    assert_eq!(files(dir.path()), [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn scan_stdout_exports_are_clean_and_create_no_files() {
             }
             _ => unreachable!(),
         }
-        assert!(files(dir.path()).is_empty());
+        assert_eq!(files(dir.path()), [] as [std::string::String; 0]);
         assert!(String::from_utf8_lossy(&output.stderr).contains("static:"));
     }
     for command in ["static", "active"] {
@@ -217,7 +217,7 @@ fn scan_stdout_exports_are_clean_and_create_no_files() {
         let output = cli(dir.path(), &args);
         success(&output);
         serde_json::from_slice::<SessionReport>(&output.stdout).unwrap();
-        assert!(files(dir.path()).is_empty());
+        assert_eq!(files(dir.path()), [] as [std::string::String; 0]);
     }
 }
 
