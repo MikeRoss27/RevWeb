@@ -94,7 +94,13 @@ fn pr73_element_binding_negatives_stay_clean() {
         // Shadowed document does not produce an element binding.
         "function show(document) { const i = document.querySelector('input'); el.innerHTML = i.value; }",
     ] {
-        assert!(traced(js).is_empty(), "{js}: {:?}", traced(js));
+        // No `form.value` seed; a never-called top-level helper may
+        // still surface as the `Low` unverified-caller tier (#76).
+        assert!(
+            traced_verified(js).is_empty(),
+            "{js}: {:?}",
+            traced_verified(js)
+        );
     }
 }
 

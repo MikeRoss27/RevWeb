@@ -14,6 +14,7 @@ mod heap;
 mod origin;
 mod sink;
 mod state;
+mod unverified;
 mod visit;
 
 use element::is_nullish;
@@ -111,7 +112,15 @@ impl Taint {
     #[allow(clippy::needless_pass_by_value)] // used as `Iterator::reduce` combiner
     fn union(self, other: Self) -> Self {
         Self {
-            origin: self.origin,
+            // The label names the most controllable contributor, so
+            // an unverified-caller value merged with a verified
+            // source is reported as the verified flow (PR3 #76:
+            // the tiers are never pooled under the weaker label).
+            origin: if other.tier > self.tier {
+                other.origin.clone()
+            } else {
+                self.origin
+            },
             direct: false,
             tier: self.tier.max(other.tier),
             html_safe: self.html_safe && other.html_safe,
@@ -240,6 +249,14 @@ const FORM_VALUE_ORIGIN: &str = "form.value";
 /// may not feed the prop from a real source, so a traced flow is a
 /// `Medium` candidate, never a verified flow.
 const COMPONENT_PROP_ORIGIN: &str = "component.prop";
+
+/// Origin label for the unverified-caller tier (PR3 #76): the
+/// parameter of a top-level/exported function never called in its
+/// own file. The tier is `Unverified` (see
+/// `sources::tier_of_origin`), so a traced flow is `Low`, and the
+/// exact label is what benchmark harnesses split on to keep this
+/// tier out of verified-flow metrics.
+const UNVERIFIED_CALLER_ORIGIN: &str = "function parameter (unverified caller)";
 
 /// Events whose handler parameter's `target` is the form/control the
 /// user just edited, so `event.target.value` is a form value.
@@ -459,6 +476,10 @@ pub(super) struct TaintVisitor {
     /// properties of component classes (PR3 #74), so `this.props.*`
     /// seeds inside them.
     pub(super) component_class_method_spans: BTreeSet<(usize, usize)>,
+    /// Byte-range spans of top-level/exported functions never called
+    /// in-file (PR3 #76), so their parameters seed as
+    /// `function parameter (unverified caller)` at `Low`.
+    pub(super) unverified_spans: BTreeSet<(usize, usize)>,
     /// Enclosing function frames (see [`FnFrame`]).
     pub(super) fn_frames: Vec<FnFrame>,
     /// Function/arrow spans whose first parameter is seeded with a known

@@ -364,6 +364,11 @@ impl Visit for TaintVisitor {
                 .component_class_method_spans
                 .contains(&span_tuple(f.span())),
         });
+        // Unverified-caller parameters seed first (PR3 #76), so a
+        // stronger component/handler/argument label for the same
+        // parameter wins over the `Low` candidate label.
+        let pats: Vec<Pat> = f.params.iter().map(|param| param.pat.clone()).collect();
+        self.seed_unverified_params(span_tuple(f.span()), &pats);
         // Component props seed before IIFE/iteration seeds, so an
         // actual tainted argument origin wins over the candidate
         // label when both apply (PR3 #74).
@@ -376,7 +381,6 @@ impl Visit for TaintVisitor {
                 .as_ref()
                 .is_some_and(|body| Self::origin_guarded(&body.stmts, first_param.as_deref()));
         self.seed_handler_param(first_param, is_handler && !guarded, span_tuple(f.span()));
-        let pats: Vec<Pat> = f.params.iter().map(|param| param.pat.clone()).collect();
         self.seed_params_for(span_tuple(f.span()), &pats);
         if let Some(first) = f.params.first() {
             self.seed_handler_pattern(&first.pat, is_handler);
@@ -473,6 +477,7 @@ impl Visit for TaintVisitor {
                     .component_class_method_spans
                     .contains(&span_tuple(a.span())),
         });
+        self.seed_unverified_arrow(a);
         if self.component_spans.contains(&span_tuple(a.span())) {
             self.seed_component_param(a.params.first());
         }

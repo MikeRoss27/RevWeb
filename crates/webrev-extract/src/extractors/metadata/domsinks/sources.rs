@@ -13,8 +13,14 @@
 /// may not feed it from a real source):
 /// the flow is real but its exploitability depends on that write, so
 /// it is reported one confidence notch lower and tagged in the finding.
+/// `Unverified` (PR3 #76) is weaker still: the parameter of a
+/// top-level/exported function never called in its own file, whose
+/// caller — and therefore the value's provenance — is unknown. It is
+/// reported at `Low` confidence and measured separately from verified
+/// flows, never pooled with them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Tier {
+    Unverified,
     Conditional,
     #[default]
     Direct,
@@ -36,6 +42,7 @@ impl Tier {
 pub(super) fn tier_of_origin(origin: &str) -> Tier {
     let head = origin.split(" -> ").next().unwrap_or(origin);
     match head {
+        "function parameter (unverified caller)" => Tier::Unverified,
         "document.cookie" | "document.referrer" | "window.name" | "localStorage"
         | "sessionStorage" | "history.state" | "form.value" | "component.prop" => Tier::Conditional,
         _ if head.starts_with("localStorage") || head.starts_with("sessionStorage") => {
@@ -88,6 +95,12 @@ pub(super) const TAINT_SOURCE_HINTS: &[&str] = &[
     "? <",
     ": <",
     "&& <",
+    // Unverified-caller parameters (PR3 #76): a top-level/exported
+    // function never called in-file is itself the potential source,
+    // so a sink inside any function/arrow literal must reach the AST
+    // pass even when no modeled source word appears.
+    "function",
+    "=>",
 ];
 
 /// Plain pass-through calls: taint and its context flags are preserved.

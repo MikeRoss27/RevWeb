@@ -100,7 +100,13 @@ fn pr74_component_prop_negatives_stay_clean() {
         // A nested plain function does not inherit the component this.
         "class Card extends Component { render() { function show() { el.innerHTML = this.props.title; } } }",
     ] {
-        assert!(traced(js).is_empty(), "{js}: {:?}", traced(js));
+        // No `component.prop` seed; a never-called top-level utility
+        // may still surface as the `Low` unverified-caller tier (#76).
+        assert!(
+            traced_verified(js).is_empty(),
+            "{js}: {:?}",
+            traced_verified(js)
+        );
     }
 }
 
@@ -162,7 +168,13 @@ fn pr74_adversarial_cases() {
         "const card = utils.memo((props) => { el.innerHTML = props.title; });",
         "function card(props) { el.innerHTML = props.title; return document.createElement('div'); }",
     ] {
-        assert!(traced(js).is_empty(), "{js}: {:?}", traced(js));
+        // No `component.prop` seed; the never-called top-level
+        // helper may still surface as `Low` unverified-caller (#76).
+        assert!(
+            traced_verified(js).is_empty(),
+            "{js}: {:?}",
+            traced_verified(js)
+        );
     }
     // Called with a verified source, the caller origin is traced too
     // (summary param->sink), alongside the candidate label.
