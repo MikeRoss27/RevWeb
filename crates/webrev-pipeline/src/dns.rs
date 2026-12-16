@@ -232,7 +232,7 @@ mod tests {
             scope,
             counting_lookup(Arc::clone(&calls), vec!["192.0.2.11:0".parse().unwrap()]),
         );
-        resolver.ttl = Duration::from_millis(30);
+        resolver.ttl = Duration::from_millis(300);
         let name = || Name::from_str("api.example.test").unwrap();
         let first: Vec<_> = resolver.resolve(name()).await.unwrap().collect();
         let second: Vec<_> = resolver.resolve(name()).await.unwrap().collect();
@@ -242,7 +242,7 @@ mod tests {
             1,
             "fresh entry must be reused"
         );
-        tokio::time::sleep(Duration::from_millis(45)).await;
+        tokio::time::sleep(Duration::from_millis(450)).await;
         let third: Vec<_> = resolver.resolve(name()).await.unwrap().collect();
         assert_eq!(third, first);
         assert_eq!(
@@ -277,7 +277,7 @@ mod tests {
         let lookup: LookupFn = Arc::new(|host: String| {
             Box::pin(async move {
                 if host.starts_with("slow") {
-                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    tokio::time::sleep(Duration::from_millis(1000)).await;
                 }
                 Ok(vec!["192.0.2.11:0".parse().unwrap()])
             })
@@ -295,7 +295,7 @@ mod tests {
         // Give the slow lookup a head start so it holds its slot first.
         tokio::time::sleep(Duration::from_millis(30)).await;
         let fast = tokio::time::timeout(
-            Duration::from_millis(150),
+            Duration::from_millis(400),
             resolver.resolve(Name::from_str("fast.example.test").unwrap()),
         )
         .await

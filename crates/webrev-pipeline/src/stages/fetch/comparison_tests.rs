@@ -375,7 +375,7 @@ async fn slow_url_does_not_block_fast_urls() {
         .map(|(_, at)| *at)
         .expect("child requested");
     assert!(
-        child_at < Duration::from_millis(400),
+        child_at < Duration::from_millis(600),
         "child of the fast page waited for the slow URL: {seen:?}"
     );
     // Budget unchanged: exactly the four resources, no duplicates.

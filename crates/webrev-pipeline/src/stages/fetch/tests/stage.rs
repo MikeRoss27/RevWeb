@@ -1,5 +1,29 @@
 use super::*;
 
+/// Read one HTTP request head from an accepted socket and return its
+/// path. Accepted sockets inherit the listener's non-blocking mode on
+/// Windows and BSD (macOS), unlike Linux, so the stream is forced back
+/// to blocking first; the read then loops until the header terminator
+/// so a request split across packets cannot truncate the path.
+fn read_request_path(stream: &mut std::net::TcpStream) -> String {
+    use std::io::Read;
+    stream.set_nonblocking(false).unwrap();
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut request = Vec::new();
+    let mut buf = [0u8; 1024];
+    while request.len() < 8192 && !request.windows(4).any(|w| w == b"\r\n\r\n") {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => request.extend_from_slice(&buf[..n]),
+        }
+    }
+    String::from_utf8_lossy(&request)
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("/")
+        .to_owned()
+}
+
 /// BUG-1: a seed that cannot be fetched at all is a stage error (zero
 /// coverage), never a clean empty crawl.
 #[tokio::test]
@@ -26,7 +50,7 @@ async fn unreachable_seed_is_zero_coverage_error() {
 /// plus three failures instead of regenerating the frontier forever.
 #[tokio::test]
 async fn failed_attempts_consume_the_page_budget() {
-    use std::io::{Read, Write};
+    use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -36,10 +60,7 @@ async fn failed_attempts_consume_the_page_budget() {
         while std::time::Instant::now() < deadline {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let mut request = [0u8; 1024];
-                    let n = stream.read(&mut request).unwrap_or(0);
-                    let text = String::from_utf8_lossy(&request[..n]).into_owned();
-                    let path = text.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                    let path = read_request_path(&mut stream);
                     let _ = tx.send(path.clone());
                     if path == "/" {
                         let links: String = (0..20).fold(String::new(), |mut acc, i| {
@@ -137,7 +158,7 @@ fn routing_server(
     routes: Vec<(String, String, String)>,
     expected: usize,
 ) -> (u16, std::sync::mpsc::Receiver<String>) {
-    use std::io::{Read, Write};
+    use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -148,10 +169,7 @@ fn routing_server(
         while served < expected && std::time::Instant::now() < deadline {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let mut request = [0u8; 2048];
-                    let n = stream.read(&mut request).unwrap_or(0);
-                    let text = String::from_utf8_lossy(&request[..n]).into_owned();
-                    let path = text.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                    let path = read_request_path(&mut stream);
                     let _ = tx.send(path.clone());
                     served += 1;
                     let route = routes.iter().find(|(p, _, _)| *p == path);

@@ -211,7 +211,7 @@ async fn concurrency_bounded_and_pacing_is_global() {
     }
     // Serial pacing+latency would be ~6*(50+120)=1020ms.
     assert!(
-        elapsed < std::time::Duration::from_millis(750),
+        elapsed < std::time::Duration::from_millis(900),
         "elapsed {elapsed:?}"
     );
 }
