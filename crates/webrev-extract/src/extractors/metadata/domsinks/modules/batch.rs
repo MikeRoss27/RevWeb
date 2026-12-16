@@ -101,9 +101,11 @@ impl DomSinkExtractor {
                 continue;
             }
             visitor.prescan_message_handlers(module.module);
+            visitor.prescan_components(module.module);
             module.module.visit_with(&mut visitor);
             let mut local = TaintVisitor::new();
             local.prescan_message_handlers(module.module);
+            local.prescan_components(module.module);
             module.module.visit_with(&mut local);
             let local_traces: BTreeSet<_> =
                 local.traces.into_iter().map(|(value, _)| value).collect();
@@ -201,6 +203,7 @@ impl DomSinkExtractor {
             visitor.handler_spans.clone_from(spans);
             callable_registry(module, &BTreeMap::new(), false).seed(&mut visitor);
             visitor.prescan_message_handlers(module.module);
+            visitor.prescan_components(module.module);
             module.module.visit_with(&mut visitor);
             let registering = registrations
                 .get(module.url.as_str())
