@@ -22,7 +22,14 @@
 //!      `document.URL`/`documentURI`/`baseURI`, `postMessage` handler
 //!      `event.data`) and conditional (`document.cookie`/`referrer`,
 //!      `window.name`, `localStorage`/`sessionStorage` reads,
-//!      `history.state`). Direct source → sink flows are `High`
+//!      `history.state`, and recognizable form-value reads seeded as
+//!      `form.value`, PR3 #72: `document.getElementById(…)`/
+//!      `querySelector(…)`/`querySelectorAll(…)[i]` `.value`,
+//!      `document.forms[…].elements[…].value`, `form.<field>.value`
+//!      on a form-named binding, `event.target.value` inside a
+//!      `submit`/`input`/`change` handler, `FormData.get(…)`, and
+//!      jQuery `$(…).val()` getter — never a generic `config.value`).
+//!      Direct source → sink flows are `High`
 //!      confidence; laundered values and conditional sources are `Medium`.
 //!    - **Sinks:** assignment to `.innerHTML`/`.outerHTML`/`.srcdoc`,
 //!      `document.write(`/`writeln(`, `eval(`, `new Function(`,
@@ -72,7 +79,9 @@
 //! receivers, within one file and across explicit module imports.
 //! Async summaries materialise on `await`/`.then`; generators, `this.*`
 //! state across methods, captured mutable outer state and unknown
-//! callbacks are not modeled, and an unknown call's result is
+//! callbacks are not modeled, intermediate element variables
+//! (`const i = document.querySelector('input'); i.value`, issue #73)
+//! do not seed `form.value` yet, and an unknown call's result is
 //! conservatively tainted when an argument is. Traced flows carry a
 //! calibrated, explainable confidence score (TECH-11) whose level
 //! preserves the historical High/Medium rule.
