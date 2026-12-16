@@ -9,10 +9,10 @@ use super::super::sources::{
     Tier, DECODER_CALLS, HTML_ENCODER_CALLS, HTML_ENCODER_PATHS, SANITIZER_CALLS, SANITIZER_PATHS,
     TAINT_PRESERVING_CALLS,
 };
-use super::origin::regex_is_html_safe;
+use super::origin::{regex_is_html_safe, replace_neutralizes_chars};
 use super::{
-    is_formdata_like_name, receiver_is_jquery, replace_escapes_char, Taint, TaintVisitor,
-    FORM_VALUE_ORIGIN, REQUIRED_ESCAPED,
+    is_formdata_like_name, receiver_is_jquery, ElemKind, Taint, TaintVisitor, FORM_VALUE_ORIGIN,
+    REQUIRED_ESCAPED,
 };
 use std::collections::BTreeSet;
 use swc_core::ecma::ast::{CallExpr, Callee, Expr, ExprOrSpread, NewExpr, OptChainBase};
@@ -90,7 +90,7 @@ impl TaintVisitor {
     }
 
     #[allow(clippy::too_many_lines)] // exhaustive callee-form match
-    pub(in super::super) fn classify_call(&self, call: &CallExpr, depth: usize) -> Option<Taint> {
+    pub(super) fn classify_call(&self, call: &CallExpr, depth: usize) -> Option<Taint> {
         let Callee::Expr(callee) = &call.callee else {
             return None;
         };
@@ -118,7 +118,11 @@ impl TaintVisitor {
         // not match.
         if let Expr::Member(m) = &**callee {
             match member_prop_name(m).as_deref() {
-                Some("val") if call.args.is_empty() && receiver_is_jquery(&m.obj) => {
+                Some("val")
+                    if call.args.is_empty()
+                        && (receiver_is_jquery(&m.obj)
+                            || self.element_kind_of(&m.obj) == Some(ElemKind::JQuery)) =>
+                {
                     return Some(Taint::direct(
                         FORM_VALUE_ORIGIN.to_owned(),
                         Tier::Conditional,
@@ -136,6 +140,13 @@ impl TaintVisitor {
                 }
                 _ => {}
             }
+        }
+        // An element-producing call (`document.querySelector(…)`,
+        // `list.item(0)`, `$(sel)`) returns an element, not a
+        // tainted string: a tainted selector argument must not make
+        // the element itself flow into a sink (PR3 #73).
+        if self.call_element_kind(call, depth).is_some() {
+            return None;
         }
         // Summarized callable (TECH-4 registry): its return verdict
         // replaces generic unknown-call propagation, so a callee that
@@ -191,6 +202,8 @@ impl TaintVisitor {
                 self.first_tainted_arg(&call.args, depth + 1)
                     .map(|taint| Taint {
                         html_safe: true,
+                        // he/lodash/Sanitizer encoders escape quotes.
+                        attr_safe: true,
                         ..taint.transformed(&transformation)
                     })
             }
@@ -210,6 +223,7 @@ impl TaintVisitor {
                 self.first_tainted_arg(&call.args, depth + 1)
                     .map(|taint| Taint {
                         html_safe: true,
+                        attr_safe: false,
                         nav_safe: is_script_url,
                         ..taint.transformed(&transformation)
                     })
@@ -218,6 +232,9 @@ impl TaintVisitor {
                 .first_tainted_arg(&call.args, depth + 1)
                 .map(|taint| Taint {
                     html_safe: true,
+                    // `encodeURI`/`encodeURIComponent` leave `'`
+                    // live; home-grown `escapeHtml` conventions vary.
+                    attr_safe: matches!(id.sym.as_ref(), "escape" | "btoa"),
                     ..taint.transformed(id.sym.as_ref())
                 }),
             // Decoders undo contextual encoding.
@@ -239,15 +256,18 @@ impl TaintVisitor {
                 ) =>
             {
                 let transformation = member_prop_name(m).unwrap_or_else(|| "method".into());
-                match replace_escapes_char(&call.args) {
-                    Some(ch) => {
-                        let mut escaped = BTreeSet::from([ch]);
+                match replace_neutralizes_chars(&call.args, &transformation) {
+                    Some(chars) => {
+                        let mut escaped = chars;
                         let base = self.replace_chain_base(&m.obj, &mut escaped, depth + 1)?;
                         if REQUIRED_ESCAPED.iter().all(|c| escaped.contains(c)) {
                             // Entity-encoding `<`/`>` makes the value safe
                             // for HTML interpolation, not for code/navigation.
                             Some(Taint {
                                 html_safe: true,
+                                // Attribute-safe only when both
+                                // quotes are neutralised too.
+                                attr_safe: escaped.contains(&'"') && escaped.contains(&'\''),
                                 ..base.transformed(&transformation)
                             })
                         } else {
@@ -259,6 +279,7 @@ impl TaintVisitor {
                         // into an encoded value via its replacement text.
                         Taint {
                             html_safe: false,
+                            attr_safe: false,
                             ..taint.transformed(&transformation)
                         }
                     }),
@@ -351,6 +372,7 @@ impl TaintVisitor {
                     .reduce(Taint::union);
                 Taint::union_opt(receiver, argument).map(|taint| Taint {
                     html_safe: safe_pattern || taint.html_safe,
+                    attr_safe: safe_pattern || taint.attr_safe,
                     ..taint.transformed(&prop)
                 })
             }
@@ -457,8 +479,9 @@ impl TaintVisitor {
                         member_prop_name(m).as_deref(),
                         Some("replace" | "replaceAll")
                     ) {
-                        if let Some(ch) = replace_escapes_char(&call.args) {
-                            escaped.insert(ch);
+                        let method = member_prop_name(m).unwrap_or_default();
+                        if let Some(chars) = replace_neutralizes_chars(&call.args, &method) {
+                            escaped.extend(chars);
                             return self.replace_chain_base(&m.obj, escaped, depth + 1);
                         }
                     }

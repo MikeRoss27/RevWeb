@@ -21,7 +21,7 @@
 //!   the wildcard/container taint is kept, so hostile or generated code
 //!   cannot blow up the state.
 
-use super::{Taint, TaintVisitor};
+use super::{ElemKind, Taint, TaintVisitor};
 use crate::extractors::metadata::domsinks::ast::{fn_or_arrow_span, member_prop_name};
 use swc_core::ecma::ast::{
     AssignExpr, AssignOp, AssignTarget, CallExpr, Callee, Expr, Lit, MemberExpr, Pat, Prop,
@@ -139,7 +139,14 @@ impl TaintVisitor {
             .map(|scope| {
                 scope
                     .iter()
-                    .filter(|(key, _)| key.starts_with(&prefix))
+                    // Marker keys (`name\0\u{1}element` etc.) are
+                    // binding verdicts, not heap properties: copying
+                    // one through `record_prop` would taint the alias
+                    // container itself. Aliases re-derive their
+                    // markers in the `note_*_binding` calls.
+                    .filter(|(key, _)| {
+                        key.starts_with(&prefix) && !key[prefix.len()..].contains('\u{1}')
+                    })
                     .map(|(key, value)| (key[prefix.len()..].to_owned(), value.clone()))
                     .collect()
             })
@@ -375,12 +382,25 @@ impl TaintVisitor {
             }
             None
         });
-        let Some(taint) = taint else {
-            return;
-        };
         if let Some(callback) = call.args.first().filter(|arg| arg.spread.is_none()) {
             if let Some(span) = fn_or_arrow_span(&callback.expr) {
-                self.seeded_params.insert(span, vec![(0, taint)]);
+                if let Some(taint) = taint {
+                    self.seeded_params.insert(span, vec![(0, taint)]);
+                }
+                // Iteration over an element collection (PR3 #73):
+                // `document.querySelectorAll('input').forEach(el =>
+                // sink(el.value))` binds an element, not taint.
+                // Promise methods are excluded: their parameter is
+                // the resolved value.
+                if !matches!(prop.as_str(), "then" | "catch")
+                    && matches!(
+                        self.element_kind_of(&m.obj),
+                        Some(ElemKind::Collection | ElemKind::JQuery)
+                    )
+                {
+                    self.seeded_element_params
+                        .insert(span, vec![(0, ElemKind::Control)]);
+                }
             }
         }
     }

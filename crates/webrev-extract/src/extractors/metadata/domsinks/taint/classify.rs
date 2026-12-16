@@ -5,13 +5,47 @@ use super::super::ast::{member_expr_path, member_prop_name};
 use super::super::sources::{known_source, Tier};
 use super::origin::regex_literal_source;
 use super::{
-    is_form_like_name, literal_prefix, member_chain, nav_prefix_is_fixed, ChainSegment, Taint,
-    TaintVisitor, FORM_VALUE_ORIGIN,
+    literal_prefix, nav_prefix_is_fixed, ElemKind, Taint, TaintVisitor, FORM_VALUE_ORIGIN,
 };
 use swc_core::ecma::ast::{
     AssignExpr, AssignOp, AssignTarget, BinaryOp, CallExpr, Callee, Expr, MemberExpr, OptChainBase,
     SimpleAssignTarget,
 };
+
+/// Does this literal text end inside an HTML tag attribute, so an
+/// interpolated value lands in attribute context
+/// (`` `<input placeholder="${v}">` ``, `` `<a href=${v}>` ``,
+/// `` `<div ${v}>` ``)? A value encoded only for element content
+/// (`<`/`>` neutralised, quotes live) breaks out there, so its
+/// `html_safe` verdict must not suppress the flow.
+fn in_html_attribute(literal: &str) -> bool {
+    let Some(open) = literal.rfind('<') else {
+        return false;
+    };
+    let tail = &literal[open..];
+    if tail.contains('>') {
+        return false;
+    }
+    // Inside a quoted attribute value.
+    if tail.matches('"').count() % 2 == 1 || tail.matches('\'').count() % 2 == 1 {
+        return true;
+    }
+    // Unquoted attribute value (`href=${v}`, `href=/x${v}`).
+    if let Some(eq) = tail.rfind('=') {
+        let after = &tail[eq + 1..];
+        if !after.chars().any(char::is_whitespace) {
+            return true;
+        }
+    }
+    // Attribute-name position (`<div ${v}>`): spaces/quotes in the
+    // value inject new attributes.
+    tail.len() > 1
+        && tail.ends_with(char::is_whitespace)
+        && tail[1..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+}
 
 impl TaintVisitor {
     /// Classify an expression's taint, following the three flow rules.
@@ -82,10 +116,20 @@ impl TaintVisitor {
                         | BinaryOp::NullishCoalescing
                 ) =>
             {
-                let merged = Taint::union_opt(
-                    self.classify_depth(&bin.left, depth + 1),
-                    self.classify_depth(&bin.right, depth + 1),
-                );
+                let left_taint = self.classify_depth(&bin.left, depth + 1);
+                let mut right_taint = self.classify_depth(&bin.right, depth + 1);
+                // `'<input placeholder="' + v + '">'`: content-only
+                // encoding does not survive attribute context.
+                if bin.op == BinaryOp::Add
+                    && literal_prefix(&bin.left).is_some_and(|prefix| in_html_attribute(&prefix))
+                {
+                    if let Some(taint) = &mut right_taint {
+                        if !taint.attr_safe {
+                            taint.html_safe = false;
+                        }
+                    }
+                }
+                let merged = Taint::union_opt(left_taint, right_taint);
                 match merged {
                     // `'/redirect?to=' + tainted`: literal prefix fixes
                     // the scheme/path, so navigation cannot be hijacked
@@ -106,7 +150,23 @@ impl TaintVisitor {
             Expr::Tpl(tpl) => tpl
                 .exprs
                 .iter()
-                .filter_map(|e| self.classify_depth(e, depth + 1))
+                .enumerate()
+                .filter_map(|(index, e)| {
+                    let mut taint = self.classify_depth(e, depth + 1)?;
+                    // Attribute interpolation downgrades a
+                    // content-only encoding (see `in_html_attribute`).
+                    let literal_before: String = tpl
+                        .quasis
+                        .iter()
+                        .take(index + 1)
+                        .filter_map(|quasi| quasi.cooked.as_ref())
+                        .map(|cooked| cooked.to_string_lossy().into_owned())
+                        .collect();
+                    if in_html_attribute(&literal_before) && !taint.attr_safe {
+                        taint.html_safe = false;
+                    }
+                    Some(taint)
+                })
                 .reduce(Taint::union)
                 .map(|taint| {
                     let prefix = tpl
@@ -285,13 +345,20 @@ impl TaintVisitor {
                 Tier::Conditional,
             ));
         }
+        // An element-producing read (`list[0]`, `f.username`,
+        // `el.parentElement`) is an element, not a tainted string:
+        // it must not inherit the container's taint by fallback.
+        // Recorded heap state above still wins for exact properties.
+        if self.element_kind_of(&Expr::Member(m.clone())).is_some() {
+            return None;
+        }
         self.classify_depth(&m.obj, depth + 1).map(Taint::laundered)
     }
 
     /// Is `name` the event parameter of an enclosing form-event
     /// handler (`is_target` = destructured `({target})`), unshadowed
     /// by any inner function's parameters?
-    fn form_event_param(&self, name: &str) -> Option<bool> {
+    pub(super) fn form_event_param(&self, name: &str) -> Option<bool> {
         for (index, frame) in self.fn_frames.iter().enumerate().rev() {
             if let Some((param, is_target)) = &frame.event_param {
                 if param == name {
@@ -305,126 +372,19 @@ impl TaintVisitor {
         None
     }
 
-    /// Recognizable form-value member shapes (PR3 #72); `m` is the
-    /// `.value` access itself. Intermediate element variables
-    /// (`const i = document.querySelector('input'); i.value`) are
-    /// deliberately not matched here — that is issue #73.
+    /// Recognizable form-value member shapes (PR3 #72 direct shapes,
+    /// #73 intermediate bindings); `m` is the `.value` access itself.
+    /// The read seeds exactly when the object expression is a tracked
+    /// or recognizable control element: a DOM lookup
+    /// (`document.querySelector(…).value`), a `document.forms` /
+    /// form-named field, a form-event handler's `event.target`, or a
+    /// variable bound to any of those (`const i =
+    /// document.querySelector('input'); i.value`). A generic
+    /// `config.value`, a bare form/collection `.value`, and a binding
+    /// reassigned or shadowed away from an element match none of
+    /// these and fall through.
     fn is_form_value_member(&self, m: &MemberExpr) -> bool {
-        let obj = match &*m.obj {
-            Expr::Paren(p) => &*p.expr,
-            other => other,
-        };
-        // `document.getElementById(…).value`,
-        // `document.querySelector(…).value`.
-        if matches!(
-            self.document_call_method(obj).as_deref(),
-            Some("getElementById" | "querySelector")
-        ) {
-            return true;
-        }
-        // Indexed collection / jQuery element access:
-        // `document.querySelectorAll(…)[i].value` (and the
-        // `getElementsBy*` family), `$(sel)[0].value`.
-        if let Expr::Member(indexed) = obj {
-            if member_prop_name(indexed).is_none() {
-                if matches!(
-                    self.document_call_method(&indexed.obj).as_deref(),
-                    Some(
-                        "querySelectorAll"
-                            | "getElementsByName"
-                            | "getElementsByClassName"
-                            | "getElementsByTagName"
-                    )
-                ) {
-                    return true;
-                }
-                if let Expr::Call(call) = &*indexed.obj {
-                    if let Callee::Expr(callee) = &call.callee {
-                        if matches!(&**callee, Expr::Ident(id) if matches!(id.sym.as_ref(), "$" | "jQuery"))
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        if let Expr::Call(call) = obj {
-            // `document.querySelectorAll(…).item(i).value`.
-            if let Callee::Expr(callee) = &call.callee {
-                if let Expr::Member(item) = &**callee {
-                    if member_prop_name(item).as_deref() == Some("item")
-                        && matches!(
-                            self.document_call_method(&item.obj).as_deref(),
-                            Some(
-                                "querySelectorAll"
-                                    | "getElementsByName"
-                                    | "getElementsByClassName"
-                                    | "getElementsByTagName"
-                            )
-                        )
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        let Some((root, segments)) = member_chain(obj) else {
-            return false;
-        };
-        match root {
-            Expr::Ident(id) => {
-                let name = id.sym.as_ref();
-                // `document.forms[…].elements[…].value`,
-                // `document.forms.myForm.input.value`: at least a form
-                // and a field segment past `forms` (a bare
-                // `document.forms.myForm.value` is the form element).
-                if self.is_document_global(root)
-                    && segments.len() >= 3
-                    && segments[0] == ChainSegment::Prop("forms".to_owned())
-                {
-                    return true;
-                }
-                if matches!(name, "window" | "self")
-                    && !self.is_bound(name)
-                    && segments.len() >= 4
-                    && segments[0] == ChainSegment::Prop("document".to_owned())
-                    && segments[1] == ChainSegment::Prop("forms".to_owned())
-                {
-                    return true;
-                }
-                // `event.target.value` inside a submit/input/change
-                // handler, or `target.value` destructured from it.
-                if segments == [ChainSegment::Prop("target".to_owned())]
-                    && self.form_event_param(name) == Some(false)
-                {
-                    return true;
-                }
-                if segments.is_empty() && self.form_event_param(name) == Some(true) {
-                    return true;
-                }
-                // `form.<field>.value`, `loginForm.elements[0].value`:
-                // a form-named binding plus at least a field segment
-                // (bare `form.value` / `form.elements.value` are the
-                // form/collection itself, not a field read).
-                is_form_like_name(name)
-                    && !segments.is_empty()
-                    && segments != [ChainSegment::Prop("elements".to_owned())]
-            }
-            // `this.form.<field>.value`, or `this.<field>.value`
-            // inside a form-event handler where `this` is the form
-            // (`form.onsubmit = function () { … this.username.value }`).
-            Expr::This(_) => {
-                (segments.len() >= 2
-                    && matches!(&segments[0], ChainSegment::Prop(prop) if is_form_like_name(prop)))
-                    || (!segments.is_empty()
-                        && segments != [ChainSegment::Prop("elements".to_owned())]
-                        && self
-                            .fn_frames
-                            .last()
-                            .is_some_and(|frame| frame.is_form_handler))
-            }
-            _ => false,
-        }
+        self.element_kind_of(&m.obj) == Some(ElemKind::Control)
     }
 
     /// Value taint of an assignment expression (see `Expr::Assign` above).
@@ -457,7 +417,10 @@ impl TaintVisitor {
     /// map under a marker key), or forget it on any other assignment.
     pub(in super::super) fn note_regex_binding(&mut self, name: &str, expr: &Expr) {
         let key = format!("{name}\0\u{1}regex");
-        let source = regex_literal_source(expr);
+        let source = regex_literal_source(expr).or_else(|| match expr {
+            Expr::Ident(id) if id.sym.as_ref() != name => self.regex_source_of(expr),
+            _ => None,
+        });
         if let Some(scope) = self.scopes.last_mut() {
             match source {
                 Some(source) => {
