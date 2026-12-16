@@ -89,14 +89,16 @@ fn namespace_import_never_invents_a_flow() {
         );
     }
     // The dependency's own value is safe, so the namespace carries nothing.
-    assert!(values(&[
-        ("source.js", "export const payload = 'safe';"),
-        (
-            "sink.js",
-            "import * as ns from './source.js'; document.write(ns.payload);"
-        )
-    ])
-    .is_empty());
+    assert_eq!(
+        values(&[
+            ("source.js", "export const payload = 'safe';"),
+            (
+                "sink.js",
+                "import * as ns from './source.js'; document.write(ns.payload);"
+            )
+        ]),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -166,15 +168,17 @@ fn star_reexports_forward_named_exports_only() {
     ]);
     assert_eq!(found, ["DOM XSS: location.hash -> document.write"]);
     // `export *` never forwards the default export.
-    assert!(values(&[
-        ("source.js", "export default location.hash;"),
-        ("barrel.js", "export * from './source.js';"),
-        (
-            "sink.js",
-            "import payload from './barrel.js'; document.write(payload);"
-        ),
-    ])
-    .is_empty());
+    assert_eq!(
+        values(&[
+            ("source.js", "export default location.hash;"),
+            ("barrel.js", "export * from './source.js';"),
+            (
+                "sink.js",
+                "import payload from './barrel.js'; document.write(payload);"
+            ),
+        ]),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -217,13 +221,15 @@ fn reexports_never_invent_a_flow() {
         );
     }
     // Cycles between barrels without a concrete source stay empty.
-    assert!(values(&[
-        ("a.js", "export * from './b.js';"),
-        ("b.js", "export * from './a.js';"),
-        (
-            "sink.js",
-            "import {payload} from './a.js'; document.write(payload);"
-        ),
-    ])
-    .is_empty());
+    assert_eq!(
+        values(&[
+            ("a.js", "export * from './b.js';"),
+            ("b.js", "export * from './a.js';"),
+            (
+                "sink.js",
+                "import {payload} from './a.js'; document.write(payload);"
+            ),
+        ]),
+        [] as [std::string::String; 0]
+    );
 }

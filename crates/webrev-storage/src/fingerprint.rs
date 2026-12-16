@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].shared_api_routes, ["GET /api/users/{id}"]);
         assert_eq!(matches[0].tier, CorrelationTier::Moderate);
-        assert!(matches[0].shared_secrets.is_empty());
+        assert_eq!(matches[0].shared_secrets.len(), 0);
         assert_eq!(matches[0].score, 16);
     }
 
@@ -453,7 +453,7 @@ mod tests {
             )],
         );
         let matches = compare_targets(&[a, b]);
-        assert!(matches.is_empty());
+        assert_eq!(matches.len(), 0);
     }
 
     /// Ambiguous case: a common framework alone must never be presented as a
@@ -473,8 +473,8 @@ mod tests {
         let matches = compare_targets(&[a, b]);
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].tier, CorrelationTier::Weak);
-        assert!(matches[0].shared_secrets.is_empty());
-        assert!(matches[0].shared_api_routes.is_empty());
+        assert_eq!(matches[0].shared_secrets.len(), 0);
+        assert_eq!(matches[0].shared_api_routes.len(), 0);
         assert!(matches[0].score < 20);
     }
 }

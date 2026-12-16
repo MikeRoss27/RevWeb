@@ -335,7 +335,7 @@ mod tests {
         let mut log = RefusalLog::default();
         let oversized = "x".repeat(1024 * 1024);
         log.record(&oversized, "POST", RefusalReason::MethodRestricted);
-        assert!(log.requests.is_empty());
+        assert_eq!(log.requests.len(), 0);
         for _ in 0..1025 {
             log.record(
                 "https://fixture/?token=plaintext",

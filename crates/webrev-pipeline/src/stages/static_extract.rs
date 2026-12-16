@@ -491,7 +491,7 @@ mod tests {
         let stage = StaticExtractStage::with_degree(1);
         let (result, findings) = run_stage(&stage, registry, vec![content(0)]).await;
         result.expect("stage ok");
-        assert!(findings.is_empty());
+        assert_eq!(findings, [] as [webrev_core::Finding; 0]);
     }
 
     /// ARCH-13: a panicking batch pass is contained, named in the

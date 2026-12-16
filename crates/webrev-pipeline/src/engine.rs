@@ -289,7 +289,7 @@ mod tests {
         .unwrap();
         assert_eq!(summary.items_out, expected);
         assert_eq!(summary.errors, 0);
-        assert!(summary.error_messages.is_empty());
+        assert_eq!(summary.error_messages, [] as [std::string::String; 0]);
     }
 
     /// ARCH-13: an empty pipeline is an explicit error, never a
