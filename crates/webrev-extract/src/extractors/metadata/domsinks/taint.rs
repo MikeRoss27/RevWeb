@@ -220,6 +220,96 @@ fn receiver_is_jquery(expr: &Expr) -> bool {
     }
 }
 
+/// Origin label for every form-value source (PR3 #72). The tier is
+/// `Conditional` (see `sources::tier_of_origin`), so a traced flow is
+/// `Medium` even when the sink argument is the source expression itself.
+const FORM_VALUE_ORIGIN: &str = "form.value";
+
+/// Events whose handler parameter's `target` is the form/control the
+/// user just edited, so `event.target.value` is a form value.
+const FORM_EVENTS: &[&str] = &["submit", "input", "change"];
+
+/// Does an event-name string name a form event? jQuery allows several
+/// space-separated and namespaced names (`'submit.app input'`).
+fn is_form_event_name(name: &str) -> bool {
+    name.split_whitespace()
+        .any(|token| FORM_EVENTS.contains(&token.split('.').next().unwrap_or(token)))
+}
+
+/// String literal argument at `index`, if present and not spread.
+fn string_arg(call: &CallExpr, index: usize) -> Option<String> {
+    let arg = call.args.get(index).filter(|arg| arg.spread.is_none())?;
+    match &*arg.expr {
+        Expr::Lit(Lit::Str(s)) => Some(s.value.to_string_lossy().into_owned()),
+        _ => None,
+    }
+}
+
+/// Does this identifier name look like a form element binding (`form`,
+/// `loginForm`, `my_form`, `formEl`)? A camel/snake boundary is required
+/// so unrelated names that merely end in the letters (`platform`) or
+/// contain them (`format`) do not qualify.
+fn is_form_like_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("form")
+        || name.ends_with("Form")
+        || name.ends_with("_form")
+        || (name.starts_with("form")
+            && name[4..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase() || c == '_'))
+}
+
+/// Does this identifier name look like a `FormData` binding (`formData`,
+/// `loginFormData`, `form_data`)? Same boundary discipline as
+/// [`is_form_like_name`]: a bare `data` never qualifies.
+fn is_formdata_like_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("formdata")
+        || name.ends_with("FormData")
+        || name.ends_with("_form_data")
+        || (name.starts_with("formData")
+            && name[8..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase() || c == '_'))
+}
+
+/// One segment of a flattened member chain: a named property or a
+/// computed access (`forms[0]`, `elements[name]`).
+#[derive(PartialEq, Eq)]
+enum ChainSegment {
+    Prop(String),
+    Computed,
+}
+
+/// Flatten `a.b[c].d` into its root expression and segments, or `None`
+/// when the chain is rooted in a call/exotic expression.
+fn member_chain(expr: &Expr) -> Option<(&Expr, Vec<ChainSegment>)> {
+    match expr {
+        Expr::Paren(p) => member_chain(&p.expr),
+        Expr::Member(m) => {
+            let (root, mut segments) = member_chain(&m.obj)?;
+            segments.push(match member_prop_name(m) {
+                Some(name) => ChainSegment::Prop(name),
+                None => ChainSegment::Computed,
+            });
+            Some((root, segments))
+        }
+        Expr::OptChain(chain) => match &*chain.base {
+            OptChainBase::Member(m) => {
+                let (root, mut segments) = member_chain(&m.obj)?;
+                segments.push(match member_prop_name(m) {
+                    Some(name) => ChainSegment::Prop(name),
+                    None => ChainSegment::Computed,
+                });
+                Some((root, segments))
+            }
+            OptChainBase::Call(_) => None,
+        },
+        _ => Some((expr, Vec::new())),
+    }
+}
+
 /// The two HTML metacharacters that actually enable tag/attribute injection.
 /// A hand-rolled entity-encoding `.replace()` chain is only treated as
 /// taint-breaking once it covers *both* of these — escaping `&` alone (or
@@ -350,6 +440,18 @@ impl ImportedFunction {
     }
 }
 
+/// One enclosing function: its bound parameter names plus, for a
+/// form-event handler, its event parameter `(name, is_target)` —
+/// `is_target` when destructured as `({target}) => …`, so the binding
+/// itself is the control. Lets `event.target.value` resolve lexically
+/// without seeding a shadowed inner parameter, and `this.<field>.value`
+/// seed only where `this` is the handled form.
+pub(super) struct FnFrame {
+    pub(super) bound: Vec<String>,
+    pub(super) event_param: Option<(String, bool)>,
+    pub(super) is_form_handler: bool,
+}
+
 pub(super) struct TaintVisitor {
     pub(super) imported_functions: BTreeMap<String, ImportedFunction>,
     /// Dispatch unions by owner path (TECH-4): `handlers[type](x)`
@@ -372,6 +474,11 @@ pub(super) struct TaintVisitor {
     /// Byte-range spans of function/arrow literals that are `message` handlers,
     /// so their first parameter can be seeded as tainted.
     pub(super) handler_spans: BTreeSet<(usize, usize)>,
+    /// Byte-range spans of `submit`/`input`/`change` handler literals,
+    /// so `event.target.value` inside them seeds as `form.value` (#72).
+    pub(super) form_handler_spans: BTreeSet<(usize, usize)>,
+    /// Enclosing function frames (see [`FnFrame`]).
+    pub(super) fn_frames: Vec<FnFrame>,
     /// Function/arrow spans whose first parameter is seeded with a known
     /// taint (iteration/promise callbacks on a tainted receiver).
     pub(super) seeded_params: BTreeMap<(usize, usize), Vec<(usize, Taint)>>,
@@ -406,6 +513,8 @@ impl TaintVisitor {
             module_calls_only: false,
             linked_trace_locations: BTreeMap::new(),
             handler_spans: BTreeSet::new(),
+            form_handler_spans: BTreeSet::new(),
+            fn_frames: Vec::new(),
             seeded_params: BTreeMap::new(),
             heap_used: false,
             traces: Vec::new(),
@@ -423,6 +532,48 @@ impl TaintVisitor {
     /// before this check matters.)
     pub(super) fn is_bound(&self, name: &str) -> bool {
         self.scopes.iter().any(|scope| scope.contains_key(name))
+    }
+
+    /// Is this expression the `document` global (optionally `window.`/
+    /// `self.`-prefixed), unshadowed?
+    fn is_document_global(&self, expr: &Expr) -> bool {
+        match member_chain(expr) {
+            Some((Expr::Ident(id), segments)) => {
+                let name = id.sym.as_ref();
+                if self.is_bound(name) {
+                    return false;
+                }
+                match segments.as_slice() {
+                    [] => name == "document",
+                    [ChainSegment::Prop(prop)] => {
+                        matches!(name, "window" | "self") && prop == "document"
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// `document.<method>(...)` call shape, returning the method name.
+    fn document_call_method(&self, expr: &Expr) -> Option<String> {
+        let Expr::Call(call) = expr else {
+            return None;
+        };
+        let Callee::Expr(callee) = &call.callee else {
+            return None;
+        };
+        let Expr::Member(m) = &**callee else {
+            return None;
+        };
+        if call.args.is_empty() || call.args.iter().any(|arg| arg.spread.is_some()) {
+            return None;
+        }
+        if self.is_document_global(&m.obj) {
+            member_prop_name(m)
+        } else {
+            None
+        }
     }
 
     pub(super) fn lookup(&self, name: &str) -> Option<Taint> {
@@ -926,7 +1077,158 @@ impl TaintVisitor {
         if let Some(taint) = self.property_taint(m) {
             return taint;
         }
+        // Recognizable form-value read (PR3 #72): `….value` on a DOM
+        // lookup, a `document.forms` chain, a form-named binding's
+        // field, or a form-event handler's `event.target`. The heap
+        // verdict above wins first, so a known-clean recorded field
+        // on a form-named data object stays clean. A generic
+        // `config.value` matches none of the shapes and falls through.
+        if member_prop_name(m).as_deref() == Some("value") && self.is_form_value_member(m) {
+            return Some(Taint::direct(
+                FORM_VALUE_ORIGIN.to_owned(),
+                Tier::Conditional,
+            ));
+        }
         self.classify_depth(&m.obj, depth + 1).map(Taint::laundered)
+    }
+
+    /// Is `name` the event parameter of an enclosing form-event
+    /// handler (`is_target` = destructured `({target})`), unshadowed
+    /// by any inner function's parameters?
+    fn form_event_param(&self, name: &str) -> Option<bool> {
+        for (index, frame) in self.fn_frames.iter().enumerate().rev() {
+            if let Some((param, is_target)) = &frame.event_param {
+                if param == name {
+                    let shadowed = self.fn_frames[index + 1..]
+                        .iter()
+                        .any(|frame| frame.bound.iter().any(|b| b == name));
+                    return (!shadowed).then_some(*is_target);
+                }
+            }
+        }
+        None
+    }
+
+    /// Recognizable form-value member shapes (PR3 #72); `m` is the
+    /// `.value` access itself. Intermediate element variables
+    /// (`const i = document.querySelector('input'); i.value`) are
+    /// deliberately not matched here — that is issue #73.
+    fn is_form_value_member(&self, m: &MemberExpr) -> bool {
+        let obj = match &*m.obj {
+            Expr::Paren(p) => &*p.expr,
+            other => other,
+        };
+        // `document.getElementById(…).value`,
+        // `document.querySelector(…).value`.
+        if matches!(
+            self.document_call_method(obj).as_deref(),
+            Some("getElementById" | "querySelector")
+        ) {
+            return true;
+        }
+        // Indexed collection / jQuery element access:
+        // `document.querySelectorAll(…)[i].value` (and the
+        // `getElementsBy*` family), `$(sel)[0].value`.
+        if let Expr::Member(indexed) = obj {
+            if member_prop_name(indexed).is_none() {
+                if matches!(
+                    self.document_call_method(&indexed.obj).as_deref(),
+                    Some(
+                        "querySelectorAll"
+                            | "getElementsByName"
+                            | "getElementsByClassName"
+                            | "getElementsByTagName"
+                    )
+                ) {
+                    return true;
+                }
+                if let Expr::Call(call) = &*indexed.obj {
+                    if let Callee::Expr(callee) = &call.callee {
+                        if matches!(&**callee, Expr::Ident(id) if matches!(id.sym.as_ref(), "$" | "jQuery"))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        if let Expr::Call(call) = obj {
+            // `document.querySelectorAll(…).item(i).value`.
+            if let Callee::Expr(callee) = &call.callee {
+                if let Expr::Member(item) = &**callee {
+                    if member_prop_name(item).as_deref() == Some("item")
+                        && matches!(
+                            self.document_call_method(&item.obj).as_deref(),
+                            Some(
+                                "querySelectorAll"
+                                    | "getElementsByName"
+                                    | "getElementsByClassName"
+                                    | "getElementsByTagName"
+                            )
+                        )
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        let Some((root, segments)) = member_chain(obj) else {
+            return false;
+        };
+        match root {
+            Expr::Ident(id) => {
+                let name = id.sym.as_ref();
+                // `document.forms[…].elements[…].value`,
+                // `document.forms.myForm.input.value`: at least a form
+                // and a field segment past `forms` (a bare
+                // `document.forms.myForm.value` is the form element).
+                if self.is_document_global(root)
+                    && segments.len() >= 3
+                    && segments[0] == ChainSegment::Prop("forms".to_owned())
+                {
+                    return true;
+                }
+                if matches!(name, "window" | "self")
+                    && !self.is_bound(name)
+                    && segments.len() >= 4
+                    && segments[0] == ChainSegment::Prop("document".to_owned())
+                    && segments[1] == ChainSegment::Prop("forms".to_owned())
+                {
+                    return true;
+                }
+                // `event.target.value` inside a submit/input/change
+                // handler, or `target.value` destructured from it.
+                if segments == [ChainSegment::Prop("target".to_owned())]
+                    && self.form_event_param(name) == Some(false)
+                {
+                    return true;
+                }
+                if segments.is_empty() && self.form_event_param(name) == Some(true) {
+                    return true;
+                }
+                // `form.<field>.value`, `loginForm.elements[0].value`:
+                // a form-named binding plus at least a field segment
+                // (bare `form.value` / `form.elements.value` are the
+                // form/collection itself, not a field read).
+                is_form_like_name(name)
+                    && !segments.is_empty()
+                    && segments != [ChainSegment::Prop("elements".to_owned())]
+            }
+            // `this.form.<field>.value`, or `this.<field>.value`
+            // inside a form-event handler where `this` is the form
+            // (`form.onsubmit = function () { … this.username.value }`).
+            Expr::This(_) => {
+                (segments.len() >= 2
+                    && matches!(&segments[0], ChainSegment::Prop(prop) if is_form_like_name(prop)))
+                    || (!segments.is_empty()
+                        && segments != [ChainSegment::Prop("elements".to_owned())]
+                        && self
+                            .fn_frames
+                            .last()
+                            .is_some_and(|frame| frame.is_form_handler))
+            }
+            _ => false,
+        }
     }
 
     /// Value taint of an assignment expression (see `Expr::Assign` above).
@@ -953,6 +1255,77 @@ impl TaintVisitor {
             // to number/bigint: the result cannot carry markup.
             _ => None,
         }
+    }
+
+    /// Is this expression a `new FormData(…)` construction (global
+    /// unshadowed, or `window.FormData`)?
+    fn is_new_formdata(&self, expr: &Expr) -> bool {
+        let Expr::New(new_expr) = expr else {
+            return false;
+        };
+        match &*new_expr.callee {
+            Expr::Ident(id) => id.sym.as_ref() == "FormData" && !self.is_bound("FormData"),
+            Expr::Member(m) => {
+                member_prop_name(m).as_deref() == Some("FormData")
+                    && matches!(
+                        super::ast::member_path(&m.obj).as_deref(),
+                        Some("window" | "self")
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// Is this `.get(…)` receiver recognizably a `FormData`: a fresh
+    /// construction, a binding tracked from one, or a FormData-named
+    /// binding (parameter/import from elsewhere)?
+    fn is_formdata_receiver(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Paren(p) => self.is_formdata_receiver(&p.expr),
+            Expr::Ident(id) => match self.formdata_binding_state(id.sym.as_ref()) {
+                // A tracked binding verdict wins over the name: a
+                // `formData` known to hold a `Map` must not seed.
+                Some(holds) => holds,
+                None => is_formdata_like_name(id.sym.as_ref()),
+            },
+            other => self.is_new_formdata(other),
+        }
+    }
+
+    /// Remember whether `name` currently holds a `FormData` (marker
+    /// key in the scope map, like the regex binding; a tombstone
+    /// `None` records a known non-FormData value so an outer marker
+    /// cannot leak past a reassignment or shadowing parameter).
+    pub(super) fn note_formdata_binding(&mut self, name: &str, expr: &Expr) {
+        let holds = self.is_new_formdata(expr)
+            || matches!(expr, Expr::Ident(id) if self.is_tracked_formdata(id.sym.as_ref()));
+        let key = format!("{name}\0\u{1}formdata");
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(
+                key,
+                holds.then(|| Taint::from_origin("formdata".to_owned())),
+            );
+        }
+    }
+
+    /// Tracked `FormData` state of a binding: `Some(true)` holds one,
+    /// `Some(false)` is known to hold something else, `None` is
+    /// untracked or shadowed by a parameter (name heuristic applies).
+    fn formdata_binding_state(&self, name: &str) -> Option<bool> {
+        let key = format!("{name}\0\u{1}formdata");
+        for scope in self.scopes.iter().rev() {
+            if let Some(state) = scope.get(&key) {
+                return Some(state.is_some());
+            }
+            if scope.contains_key(name) {
+                return None;
+            }
+        }
+        None
+    }
+
+    fn is_tracked_formdata(&self, name: &str) -> bool {
+        self.formdata_binding_state(name) == Some(true)
     }
 
     /// Remember that `name` holds a regex literal (stored in the scope
@@ -1011,6 +1384,34 @@ impl TaintVisitor {
                 return self.classify_call(&member_call, depth + 1);
             }
             return None;
+        }
+        // Form-value calls (PR3 #72) before summary resolution, so a
+        // same-named user method cannot steal the shape: jQuery
+        // `$(sel).val()` getter (a setter argument is a write, not a
+        // source) and `FormData.get(name)`/`getAll(name)` on a fresh
+        // `new FormData(…)`, a tracked binding, or a FormData-named
+        // binding. A generic `data.get(name)` / `widget.val()` does
+        // not match.
+        if let Expr::Member(m) = &**callee {
+            match member_prop_name(m).as_deref() {
+                Some("val") if call.args.is_empty() && receiver_is_jquery(&m.obj) => {
+                    return Some(Taint::direct(
+                        FORM_VALUE_ORIGIN.to_owned(),
+                        Tier::Conditional,
+                    ));
+                }
+                Some("get" | "getAll")
+                    if call.args.len() == 1
+                        && call.args[0].spread.is_none()
+                        && self.is_formdata_receiver(&m.obj) =>
+                {
+                    return Some(Taint::direct(
+                        FORM_VALUE_ORIGIN.to_owned(),
+                        Tier::Conditional,
+                    ));
+                }
+                _ => {}
+            }
         }
         // Summarized callable (TECH-4 registry): its return verdict
         // replaces generic unknown-call propagation, so a callee that
@@ -1577,6 +1978,7 @@ impl TaintVisitor {
                 }
                 self.record_literal_props(&name, &assign.right);
                 self.note_regex_binding(&name, &assign.right);
+                self.note_formdata_binding(&name, &assign.right);
             }
             // `x += tainted` / `x ||= tainted` union with the previous
             // value: they must never *erase* existing taint, and they add
@@ -1603,15 +2005,30 @@ impl TaintVisitor {
         self.registry_spans.get(&path).copied()
     }
 
-    /// Pre-scan a module for named `message` handler registrations
-    /// (`addEventListener('message', onMsg)`, `onmessage = h.onMsg`)
-    /// so the handler body is seeded even when the declaration is
-    /// visited before the registration statement.
+    /// Pre-scan a module for named handler registrations
+    /// (`addEventListener('message', onMsg)`, `onmessage = h.onMsg`,
+    /// and the form events `submit`/`input`/`change`, #72) so the
+    /// handler body is seeded even when the declaration is visited
+    /// before the registration statement.
     pub(super) fn prescan_message_handlers(&mut self, module: &swc_core::ecma::ast::Module) {
         use swc_core::ecma::visit::{Visit, VisitWith};
         struct Scan<'a> {
             spans: &'a BTreeMap<String, (usize, usize)>,
             found: Vec<(usize, usize)>,
+            found_form: Vec<(usize, usize)>,
+        }
+        impl Scan<'_> {
+            fn record(&mut self, handler: &Expr, form: bool) {
+                if let Some(path) = super::ast::member_path(handler) {
+                    if let Some(span) = self.spans.get(&path) {
+                        if form {
+                            self.found_form.push(*span);
+                        } else {
+                            self.found.push(*span);
+                        }
+                    }
+                }
+            }
         }
         impl Visit for Scan<'_> {
             fn visit_call_expr(&mut self, call: &CallExpr) {
@@ -1626,16 +2043,36 @@ impl TaintVisitor {
                     _ => false,
                 };
                 if is_listener {
-                    let is_message = call.args.first().is_some_and(|arg| {
-                        arg.spread.is_none()
-                            && matches!(&*arg.expr, Expr::Lit(Lit::Str(s)) if &*s.value.to_string_lossy() == "message")
-                    });
-                    if is_message {
+                    if let Some(event) = string_arg(call, 0) {
                         if let Some(handler) = call.args.get(1) {
-                            if let Some(path) = super::ast::member_path(&handler.expr) {
-                                if let Some(span) = self.spans.get(&path) {
-                                    self.found.push(*span);
+                            if event == "message" {
+                                self.record(&handler.expr, false);
+                            } else if is_form_event_name(&event) {
+                                self.record(&handler.expr, true);
+                            }
+                        }
+                    }
+                }
+                // jQuery form-event registration with a named handler:
+                // `$('#f').on('submit', onSubmit)`, `.submit(onSubmit)`.
+                if let Callee::Expr(callee) = &call.callee {
+                    if let Expr::Member(m) = &**callee {
+                        if receiver_is_jquery(&m.obj) {
+                            match member_prop_name(m).as_deref() {
+                                Some("on" | "bind")
+                                    if string_arg(call, 0)
+                                        .is_some_and(|event| is_form_event_name(&event)) =>
+                                {
+                                    if let Some(handler) = call.args.get(1) {
+                                        self.record(&handler.expr, true);
+                                    }
                                 }
+                                Some("submit" | "change") => {
+                                    if let Some(handler) = call.args.first() {
+                                        self.record(&handler.expr, true);
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -1653,11 +2090,17 @@ impl TaintVisitor {
                     _ => false,
                 };
                 if is_onmessage {
-                    if let Some(path) = super::ast::member_path(&assign.right) {
-                        if let Some(span) = self.spans.get(&path) {
-                            self.found.push(*span);
-                        }
-                    }
+                    self.record(&assign.right, false);
+                }
+                let is_on_form_event = match &assign.left {
+                    AssignTarget::Simple(SimpleAssignTarget::Member(m)) => matches!(
+                        member_prop_name(m).as_deref(),
+                        Some("onsubmit" | "oninput" | "onchange")
+                    ),
+                    _ => false,
+                };
+                if is_on_form_event {
+                    self.record(&assign.right, true);
                 }
                 assign.visit_children_with(self);
             }
@@ -1665,9 +2108,11 @@ impl TaintVisitor {
         let mut scan = Scan {
             spans: &self.registry_spans,
             found: Vec::new(),
+            found_form: Vec::new(),
         };
         module.visit_with(&mut scan);
         self.handler_spans.extend(scan.found);
+        self.form_handler_spans.extend(scan.found_form);
     }
 
     /// Register a `message` handler assigned via `onmessage = fn`.
@@ -1720,6 +2165,62 @@ impl TaintVisitor {
                 fn_or_arrow_span(&handler.expr).or_else(|| self.named_callable_span(&handler.expr))
             {
                 self.handler_spans.insert(span);
+            }
+        }
+    }
+
+    /// Register a form-event handler assigned via
+    /// `onsubmit`/`oninput`/`onchange = fn` (#72).
+    pub(super) fn register_on_form_event(&mut self, assign: &AssignExpr) {
+        let is_on_form_event = match &assign.left {
+            AssignTarget::Simple(SimpleAssignTarget::Member(m)) => matches!(
+                member_prop_name(m).as_deref(),
+                Some("onsubmit" | "oninput" | "onchange")
+            ),
+            _ => false,
+        };
+        if is_on_form_event {
+            if let Some(span) =
+                fn_or_arrow_span(&assign.right).or_else(|| self.named_callable_span(&assign.right))
+            {
+                self.form_handler_spans.insert(span);
+            }
+        }
+    }
+
+    /// Register a form-event handler passed to
+    /// `addEventListener('submit'|'input'|'change', fn)` or a jQuery
+    /// `.on('submit', fn)` / `.submit(fn)` / `.change(fn)` (#72).
+    pub(super) fn register_form_handler(&mut self, call: &CallExpr) {
+        let Callee::Expr(callee) = &call.callee else {
+            return;
+        };
+        let handler = match &**callee {
+            Expr::Member(m) if member_prop_name(m).as_deref() == Some("addEventListener") => {
+                string_arg(call, 0)
+                    .is_some_and(|event| is_form_event_name(&event))
+                    .then(|| call.args.get(1))
+                    .flatten()
+            }
+            Expr::Ident(id) if id.sym.as_ref() == "addEventListener" => string_arg(call, 0)
+                .is_some_and(|event| is_form_event_name(&event))
+                .then(|| call.args.get(1))
+                .flatten(),
+            Expr::Member(m) if receiver_is_jquery(&m.obj) => match member_prop_name(m).as_deref() {
+                Some("on" | "bind") => string_arg(call, 0)
+                    .is_some_and(|event| is_form_event_name(&event))
+                    .then(|| call.args.get(1))
+                    .flatten(),
+                Some("submit" | "change") => call.args.first(),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(handler) = handler {
+            if let Some(span) =
+                fn_or_arrow_span(&handler.expr).or_else(|| self.named_callable_span(&handler.expr))
+            {
+                self.form_handler_spans.insert(span);
             }
         }
     }

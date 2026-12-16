@@ -1,7 +1,7 @@
 // crates/webrev-extract/src/extractors/metadata/domsinks/taint/visit.rs
 //! swc [`Visit`] traversal driving the [`TaintVisitor`] flow rules.
 
-use super::{SinkContext, TaintVisitor};
+use super::{FnFrame, SinkContext, TaintVisitor};
 use crate::extractors::metadata::domsinks::ast::{
     assigned_identifiers, pat_bound_names, pat_ident_name, span_tuple,
 };
@@ -12,6 +12,36 @@ use swc_core::ecma::ast::{
     PropName, Stmt, UnaryOp, VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitWith};
+
+/// Event parameter of a form-event handler: `(name, is_target)` where
+/// `is_target` marks a destructured `({target})` / `({target: el})`
+/// binding, which *is* the control rather than the event.
+fn form_event_param(pat: Option<&Pat>) -> Option<(String, bool)> {
+    match pat {
+        Some(Pat::Ident(bi)) => Some((bi.id.sym.to_string(), false)),
+        Some(Pat::Object(object)) => object.props.iter().find_map(|prop| match prop {
+            swc_core::ecma::ast::ObjectPatProp::Assign(assign)
+                if assign.key.id.sym.as_ref() == "target" =>
+            {
+                Some((assign.key.id.sym.to_string(), true))
+            }
+            swc_core::ecma::ast::ObjectPatProp::KeyValue(kv) => {
+                let is_target = match &kv.key {
+                    PropName::Ident(id) => id.sym.as_ref() == "target",
+                    PropName::Str(s) => s.value.to_string_lossy() == "target",
+                    _ => false,
+                };
+                if is_target {
+                    pat_ident_name(&kv.value).map(|name| (name, true))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }),
+        _ => None,
+    }
+}
 
 impl Visit for TaintVisitor {
     /// Depth bound (defence in depth behind the lexical estimate in
@@ -103,6 +133,7 @@ impl Visit for TaintVisitor {
         }
         self.assign_sink(assign);
         self.register_onmessage(assign);
+        self.register_on_form_event(assign);
         self.assign_var(assign);
         self.heap_assign(assign);
         assign.visit_children_with(self);
@@ -119,6 +150,7 @@ impl Visit for TaintVisitor {
         // Register handlers before descending so the handler body sees its
         // parameter as tainted.
         self.register_addeventlistener(call);
+        self.register_form_handler(call);
         // Immediately-invoked function/arrow literal: seed each
         // parameter with its argument's taint before descending.
         if let Callee::Expr(callee) = &call.callee {
@@ -198,6 +230,7 @@ impl Visit for TaintVisitor {
                 }
                 self.record_literal_props(bi.id.sym.as_ref(), init);
                 self.note_regex_binding(bi.id.sym.as_ref(), init);
+                self.note_formdata_binding(bi.id.sym.as_ref(), init);
             }
         } else {
             for name in pat_bound_names(&decl.name) {
@@ -255,6 +288,18 @@ impl Visit for TaintVisitor {
                     .or_insert(None);
             }
         }
+        let is_form_handler = self.form_handler_spans.contains(&span_tuple(f.span()));
+        self.fn_frames.push(FnFrame {
+            bound: f
+                .params
+                .iter()
+                .flat_map(|param| pat_bound_names(&param.pat))
+                .collect(),
+            event_param: is_form_handler
+                .then(|| form_event_param(f.params.first().map(|p| &p.pat)))
+                .flatten(),
+            is_form_handler,
+        });
         let first_param = f.params.first().and_then(|p| pat_ident_name(&p.pat));
         let guarded = is_handler
             && f.body
@@ -267,6 +312,7 @@ impl Visit for TaintVisitor {
             self.seed_handler_pattern(&first.pat, is_handler);
         }
         f.visit_children_with(self);
+        self.fn_frames.pop();
         self.scopes.pop();
     }
 
@@ -298,6 +344,14 @@ impl Visit for TaintVisitor {
                     .insert(name, None);
             }
         }
+        let is_form_handler = self.form_handler_spans.contains(&span_tuple(a.span()));
+        self.fn_frames.push(FnFrame {
+            bound: a.params.iter().flat_map(pat_bound_names).collect(),
+            event_param: is_form_handler
+                .then(|| form_event_param(a.params.first()))
+                .flatten(),
+            is_form_handler,
+        });
         let first_param = a.params.first().and_then(pat_ident_name);
         let guarded = is_handler
             && match &*a.body {
@@ -312,6 +366,7 @@ impl Visit for TaintVisitor {
             self.seed_handler_pattern(first, is_handler);
         }
         a.visit_children_with(self);
+        self.fn_frames.pop();
         self.scopes.pop();
     }
 }
