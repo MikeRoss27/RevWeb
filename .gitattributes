@@ -5,3 +5,6 @@ benchmarks/** -text
 # Scripts must keep LF endings to run on every platform.
 *.sh text eol=lf
 *.py text eol=lf
+
+# Embedded wordlist core is hashed byte for byte against manifest.json.
+crates/webrev-pipeline/wordlists/** -text
