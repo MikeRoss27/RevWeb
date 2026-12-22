@@ -38,6 +38,11 @@ SUMMARY = CORPUS / "summary.json"
 CACHE = Path(os.environ.get("WEBREV_EXTERNAL_CORPUS") or CORPUS / "cache")
 RAW = "https://raw.githubusercontent.com/{repo}/{ref}/{path}"
 MAX_FILE_BYTES = 3_000_000
+# PR3 #76: the unverified-caller tier is measured separately and
+# never pooled with verified flows. Findings carry the exact origin
+# label, which is what the split keys on (not the Low confidence:
+# other leads are Low too and are not in this finding list).
+UNVERIFIED_PREFIX = "DOM XSS: function parameter (unverified caller)"
 MODELED_SOURCE = re.compile(
     r"location\.(href|hash|search)|document\.referrer|postMessage|document\.cookie|window\.name|document\.URL", re.I
 )
@@ -316,11 +321,11 @@ def rate(k, n):
     return None if n == 0 else round(k / n, 4)
 
 
-def metrics(rows):
-    tp = sum(1 for r in rows if r["label"] == "positive" and r["detected"])
-    fn = sum(1 for r in rows if r["label"] == "positive" and not r["detected"])
-    fp = sum(1 for r in rows if r["label"] == "negative" and r["detected"])
-    tn = sum(1 for r in rows if r["label"] == "negative" and not r["detected"])
+def metrics(rows, key="detected"):
+    tp = sum(1 for r in rows if r["label"] == "positive" and r[key])
+    fn = sum(1 for r in rows if r["label"] == "positive" and not r[key])
+    fp = sum(1 for r in rows if r["label"] == "negative" and r[key])
+    tn = sum(1 for r in rows if r["label"] == "negative" and not r[key])
     return {
         "tp": tp, "fp": fp, "fn": fn, "tn": tn,
         "positives": tp + fn, "negatives": fp + tn,
@@ -342,6 +347,14 @@ def sink_family(finding):
     return "other"
 
 
+def detected_in(findings, want):
+    """Case detection for one finding subset, with the domdig
+    labelled-sink-family credit applied inside the subset."""
+    if want:
+        return any(sink_family(f) == want for f in findings)
+    return bool(findings)
+
+
 def cmd_report(_args):
     manifest = json.loads(MANIFEST.read_text())
     results = json.loads(RESULTS.read_text())
@@ -353,34 +366,58 @@ def cmd_report(_args):
         row = {**res, "label": m["label"], "source": m["source"], "source_class": m.get("source_class"),
                "group": m["group"], "real_world": m.get("real_world")}
         want = m.get("expected_sink_family")
+        # Verified = every traced flow outside the unverified-caller
+        # tier (#76); the two tiers are reported side by side and
+        # only combined under the explicit "any" key.
+        verified = [f for f in res["findings"] if not f.startswith(UNVERIFIED_PREFIX)]
+        unverified = [f for f in res["findings"] if f.startswith(UNVERIFIED_PREFIX)]
+        row["findings_verified"] = verified
+        row["findings_unverified"] = unverified
+        row["detected_verified"] = detected_in(verified, want)
+        row["detected_unverified"] = detected_in(unverified, want)
+        row["detected_any"] = detected_in(res["findings"], want)
+        # Historical key: verified-flow detection.
+        row["detected"] = row["detected_verified"]
         if want:
             # Credit a hit only for a flow that ends in the labelled sink family;
             # any other flow is reported separately, not as a detection.
-            hits = [f for f in res["findings"] if sink_family(f) == want]
-            if res["detected"] and not hits:
+            if res["detected"] and not row["detected_any"]:
                 stray_flows.append({"id": res["id"], "expected": want, "findings": res["findings"]})
             row["detected_any_flow"] = res["detected"]
-            row["detected"] = bool(hits)
         rows.append(row)
-    out = {"detector_commit": results.get("commit"), "mode": results.get("mode"), "cases": len(rows), "by_source": {},
+    out = {"detector_commit": results.get("commit"), "mode": results.get("mode"), "cases": len(rows),
+           "by_source": {}, "by_source_verified": {}, "by_source_unverified": {}, "by_source_any": {},
            "flows_not_matching_the_labelled_sink": stray_flows, "mismatches": []}
     for source in sorted({r["source"] for r in rows}):
         sub = [r for r in rows if r["source"] == source]
-        entry = metrics(sub)
-        entry["cases"] = len(sub)
-        entry["not_evaluable"] = sum(1 for r in sub if r.get("evaluable") is False)
-        out["by_source"][source] = entry
+        for suffix, key in (("verified", "detected_verified"),
+                            ("unverified", "detected_unverified"),
+                            ("any", "detected_any")):
+            entry = metrics(sub, key)
+            entry["cases"] = len(sub)
+            entry["not_evaluable"] = sum(1 for r in sub if r.get("evaluable") is False)
+            out[f"by_source_{suffix}"][source] = entry
+        # Historical alias: verified flows only, never pooled (#76).
+        out["by_source"][source] = out["by_source_verified"][source]
     ghsa = [r for r in rows if r["source"] == "ghsa" and r.get("evaluable", True)]
     for cls in ("browser", "other"):
         pos = [r for r in ghsa if r["label"] == "positive" and r["source_class"] == cls]
         out.setdefault("ghsa_by_source_class", {})[cls] = {
-            "pre_fix_cases": len(pos), "pre_fix_detected": sum(1 for r in pos if r["detected"])}
+            "pre_fix_cases": len(pos),
+            "pre_fix_detected": sum(1 for r in pos if r["detected_verified"]),
+            "pre_fix_detected_unverified": sum(1 for r in pos if r["detected_unverified"]),
+            "pre_fix_detected_any": sum(1 for r in pos if r["detected_any"])}
     fixed = [r for r in ghsa if r["label"] == "fixed"]
-    out["ghsa_fixed_detected"] = sum(1 for r in fixed if r["detected"])
+    out["ghsa_fixed_detected"] = sum(1 for r in fixed if r["detected_verified"])
+    out["ghsa_fixed_detected_unverified"] = sum(1 for r in fixed if r["detected_unverified"])
+    out["ghsa_fixed_detected_any"] = sum(1 for r in fixed if r["detected_any"])
     out["ghsa_fixed_cases"] = len(fixed)
     sak = [r for r in rows if r["source"] == "sak3y"]
     real = [r for r in sak if r.get("real_world")]
-    out["sak3y_real_world_subset"] = {**metrics(real), "cases": len(real)} if real else None
+    out["sak3y_real_world_subset"] = (
+        {**metrics(real), "cases": len(real),
+         "unverified": metrics(real, "detected_unverified"),
+         "any": metrics(real, "detected_any")} if real else None)
     # Subsets defined from the detector's documented source catalogue
     # (extractors/metadata/domsinks/sources.rs), not from per-case outcomes: a
     # positive is "in-model" when the dataset names a catalogued browser source
@@ -398,26 +435,42 @@ def cmd_report(_args):
             hard_neg.append(r)
     out["sak3y_in_model"] = {
         "positives": metrics(in_model_pos), "hard_negatives": metrics(hard_neg),
+        "positives_unverified": metrics(in_model_pos, "detected_unverified"),
+        "positives_any": metrics(in_model_pos, "detected_any"),
+        "hard_negatives_unverified": metrics(hard_neg, "detected_unverified"),
+        "hard_negatives_any": metrics(hard_neg, "detected_any"),
     }
     for flag in (True, False):
         sub = [r for r in rows if r["source"] == "pwnfunction" and meta[r["id"]].get("filtered") is flag]
-        out.setdefault("pwnfunction_by_filtered", {})[str(flag).lower()] = {"cases": len(sub), "detected": sum(1 for r in sub if r["detected"])}
+        out.setdefault("pwnfunction_by_filtered", {})[str(flag).lower()] = {
+            "cases": len(sub),
+            "detected": sum(1 for r in sub if r["detected_verified"]),
+            "detected_unverified": sum(1 for r in sub if r["detected_unverified"]),
+            "detected_any": sum(1 for r in sub if r["detected_any"])}
     conf = {}
     for r in rows:
         for c in r.get("confidences", []):
             conf[c] = conf.get(c, 0) + 1
     out["finding_confidence_counts"] = conf
+    out["unverified_finding_count"] = sum(len(r["findings_unverified"]) for r in rows)
     bg = [r for r in rows if r["source"] == "npm"]
     out["npm_background"] = {
         "files": len(bg),
-        "files_with_flows": sum(1 for r in bg if r["detected"]),
-        "flow_findings": sum(len(r["findings"]) for r in bg),
+        "files_with_flows": sum(1 for r in bg if r["detected_verified"]),
+        "flow_findings": sum(len(r["findings_verified"]) for r in bg),
+        "files_with_unverified_flows": sum(1 for r in bg if r["detected_unverified"]),
+        "unverified_flow_findings": sum(len(r["findings_unverified"]) for r in bg),
+        "files_with_any_flows": sum(1 for r in bg if r["detected_any"]),
+        "any_flow_findings": sum(len(r["findings"]) for r in bg),
     }
     for r in rows:
         label_pos = r["label"] == "positive"
-        if (label_pos and not r["detected"]) or (r["label"] == "negative" and r["detected"]) \
-                or (r["label"] in ("fixed", "background") and r["detected"]):
-            out["mismatches"].append({"id": r["id"], "label": r["label"], "detected": r["detected"],
+        if (label_pos and not r["detected_any"]) or (r["label"] == "negative" and r["detected_any"]) \
+                or (r["label"] in ("fixed", "background") and r["detected_any"]):
+            out["mismatches"].append({"id": r["id"], "label": r["label"],
+                                      "detected": r["detected_verified"],
+                                      "detected_unverified": r["detected_unverified"],
+                                      "detected_any": r["detected_any"],
                                       "findings": r["findings"][:3]})
     SUMMARY.write_text(json.dumps(out, indent=1) + "\n")
     print(json.dumps({k: v for k, v in out.items() if k != "mismatches"}, indent=1))

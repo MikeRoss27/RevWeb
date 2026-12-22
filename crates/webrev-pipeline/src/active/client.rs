@@ -5,20 +5,17 @@ use reqwest::{
 };
 use std::time::Duration;
 use webrev_core::{
-    Confidence, Finding, FindingKind, OpsecConfig, Provenance, Result, Scope, SessionId, Source,
-    WebrevError,
+    Confidence, Finding, FindingKind, OpsecConfig, Provenance, Result, Scope, SessionId, Severity,
+    Source, WebrevError,
 };
 
 /// Hard per-request timeout.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(super) fn build_probe_client(opsec: &OpsecConfig, scope: &Scope) -> Result<reqwest::Client> {
-    for (name, value) in opsec.auth.effective_headers() {
-        HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| WebrevError::Config("invalid authentication header name".into()))?;
-        HeaderValue::from_str(&value)
-            .map_err(|_| WebrevError::Config("invalid authentication header value".into()))?;
-    }
+    // Fail-closed: malformed auth is an explicit error, never a dropped
+    // header and a silently unauthenticated scan.
+    opsec.auth.validate()?;
     let ua = opsec
         .rotation
         .user_agent_for(0)
@@ -70,11 +67,15 @@ pub(super) fn apply_headers(
     req
 }
 
+/// The check that produced the finding assigns its severity
+/// explicitly (ARCH-9): rewording `value` must never silently
+/// re-rank a weakness, which the legacy substring derivation did.
 pub(super) fn vuln_finding(
     session: SessionId,
     url: &str,
     value: impl Into<String>,
     confidence: Confidence,
+    severity: Severity,
 ) -> Finding {
     Finding::new(
         session,
@@ -84,6 +85,7 @@ pub(super) fn vuln_finding(
         confidence,
         Provenance::new(Source::Active, None),
     )
+    .with_severity(severity)
 }
 
 pub(super) fn idor_finding(session: SessionId, url: &str, value: impl Into<String>) -> Finding {
@@ -95,4 +97,5 @@ pub(super) fn idor_finding(session: SessionId, url: &str, value: impl Into<Strin
         Confidence::Medium,
         Provenance::new(Source::Active, None),
     )
+    .with_severity(Severity::High)
 }

@@ -17,7 +17,9 @@ pub enum WsDirection {
 /// `FindingKind::WebSocketFrame` (`provenance.location` = `"<direction>
 /// <socket url>"`, `value` = payload, possibly truncated with a trailing
 /// `…`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` is manual and redacted (RUST-8): the payload is captured
+/// socket content, the URL can carry a token.
+#[derive(Clone, PartialEq, Eq)]
 pub struct WsFrameCandidate {
     pub socket_url: String,
     pub direction: WsDirection,
@@ -35,10 +37,32 @@ pub struct WsFrameCandidate {
 /// the exact substring to replace (typically a captured id) and its
 /// replacement (e.g. another account's id, to mirror the BOLA cross-account
 /// check over WebSocket instead of HTTP).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` shows lengths only (RUST-8): find/replace are typically
+/// captured object ids or tokens.
+#[derive(Clone, PartialEq, Eq)]
 pub struct WsMutation {
     pub find: String,
     pub replace: String,
+}
+
+impl std::fmt::Debug for WsFrameCandidate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WsFrameCandidate")
+            .field("socket_url", &webrev_core::redact_url(&self.socket_url))
+            .field("direction", &self.direction)
+            .field("payload_len", &self.payload.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for WsMutation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WsMutation")
+            .field("find_len", &self.find.len())
+            .field("replace_len", &self.replace.len())
+            .finish()
+    }
 }
 
 impl WsMutation {

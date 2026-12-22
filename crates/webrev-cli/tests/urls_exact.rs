@@ -49,7 +49,7 @@ fn urls_exact_is_sorted_unique_and_stable_across_runs() {
     let second = export(&fixture, "urls-exact", &[]);
     assert_eq!(first, second);
     let lines: Vec<&str> = first.lines().collect();
-    assert!(!lines.is_empty());
+    assert_ne!(lines, [] as [&str; 0]);
     let mut expected = lines.clone();
     expected.sort_unstable();
     expected.dedup();

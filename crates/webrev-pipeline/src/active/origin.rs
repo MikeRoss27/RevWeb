@@ -5,7 +5,7 @@ use super::{
     headers::{check_cookie_flags, check_security_headers},
     transport::ProbeClient,
 };
-use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId};
+use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId, Severity};
 
 const SENSITIVE_PATHS: &[&str] = &[
     ".env",
@@ -45,7 +45,7 @@ pub(super) async fn check_cors(
         return None;
     }
     Some(attach(
-        vuln_finding(session, url, "CORS misconfiguration: arbitrary Origin reflected with credentials allowed", Confidence::High),
+        vuln_finding(session, url, "CORS misconfiguration: arbitrary Origin reflected with credentials allowed", Confidence::High, Severity::Critical),
         "credentialed_cors", None, EvidenceVerdict::Observed,
         vec![response.observation("origin_probe", &format!("Access-Control-Allow-Origin: {acao}; Access-Control-Allow-Credentials: true"))],
         "Headers permit credentialed CORS; sensitive data access depends on browser credential policy and response contents.",
@@ -130,7 +130,7 @@ pub(super) async fn check_sensitive_files(
             continue;
         };
         findings.push(attach(
-            vuln_finding(session, &url, format!("exposed sensitive file: {path} ({signature})"), Confidence::High),
+            vuln_finding(session, &url, format!("exposed sensitive file: {path} ({signature})"), Confidence::High, Severity::High),
             "sensitive_file", None, EvidenceVerdict::Observed,
             vec![baseline.observation("nonexistent_path_control", ""), response.observation("file_probe", &response.text())],
             "File structure matches the requested resource; authentication was retained when configured. Impact depends on actual content.",

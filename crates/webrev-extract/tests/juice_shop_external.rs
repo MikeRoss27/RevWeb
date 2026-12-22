@@ -43,7 +43,11 @@ fn ratio(n: usize, d: usize) -> String {
     if d == 0 {
         "n/a".to_owned()
     } else {
-        format!("{:.3}", n as f64 / d as f64)
+        format!(
+            "{:.3}",
+            f64::from(u32::try_from(n).expect("corpus count fits u32"))
+                / f64::from(u32::try_from(d).expect("corpus count fits u32"))
+        )
     }
 }
 

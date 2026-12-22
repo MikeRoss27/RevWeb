@@ -13,7 +13,7 @@
 use super::{
     client::vuln_finding, evidence::attach, transport::ProbeClient, urls::mutate_parameter,
 };
-use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId};
+use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId, Severity};
 
 fn is_navigation_parameter(name: &str) -> bool {
     matches!(
@@ -101,7 +101,7 @@ pub(super) async fn check_ssrf(
                 session,
                 &url,
                 format!("possible outbound URL resolution: '{name}' produced a DNS error mentioning the probe host"),
-                Confidence::Low,
+                Confidence::Low, Severity::Low,
             ),
             "ssrf_signal",
             Some(name),

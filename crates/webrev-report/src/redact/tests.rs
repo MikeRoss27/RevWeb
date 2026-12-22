@@ -335,3 +335,83 @@ fn redaction_is_idempotent() {
         serde_json::to_string(&twice).unwrap()
     );
 }
+
+#[test]
+fn masks_basic_pem_and_numeric_password_canaries() {
+    let mission = Mission::new("demo", Scope::new(vec!["t.test".into()], vec![]), vec![]);
+    let body = finding(
+        &mission,
+        FindingKind::Vulnerability,
+        Some("https://t.test/api/orders/550e8400-e29b-41d4-a716-446655440000"),
+        "Authorization: Basic dXNlcjpwYXNzd29yZA==\n\
+         -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgcanarypemmaterial\n-----END PRIVATE KEY-----",
+    );
+    let json = finding(
+        &mission,
+        FindingKind::Vulnerability,
+        None,
+        r#"{"password": 123456, "token_count": 42, "order_id": 550}"#,
+    );
+    let masked = SessionReport::build(mission, vec![body, json], vec![]).redacted();
+    let text = serde_json::to_string(&masked).unwrap();
+    for leaked in ["dXNlcjpwYXNzd29yZA==", "canarypemmaterial", "123456"] {
+        assert!(!text.contains(leaked), "leaked {leaked}: {text}");
+    }
+    // Business identifiers and counters survive.
+    assert!(
+        text.contains("550e8400-e29b-41d4-a716-446655440000"),
+        "{text}"
+    );
+    assert!(text.contains("token_count"), "{text}");
+    assert!(
+        masked.findings[1].value.contains("42"),
+        "{}",
+        masked.findings[1].value
+    );
+}
+
+#[test]
+fn masks_secret_evidence_and_auxiliary_string_fields() {
+    let mission = Mission::new(
+        "demo",
+        Scope::new(vec![format!("t.test?token={TOKEN}")], vec![]),
+        vec![],
+    );
+    let mut secret = finding(
+        &mission,
+        FindingKind::Secret,
+        Some("https://t.test/app.js"),
+        "fp:0123456789abcdef",
+    );
+    secret.plaintext = Some(PLAINTEXT.to_owned());
+    secret.detectors.push(format!("detector-{TOKEN}"));
+    secret.evidence = Some(Box::new(ProbeEvidence {
+        check: format!("check-{TOKEN}"),
+        parameter: None,
+        verdict: EvidenceVerdict::Observed,
+        observations: vec![ResponseObservation {
+            role: format!("role-{TOKEN}"),
+            method: "GET".into(),
+            url: "https://t.test/".into(),
+            status: 200,
+            authenticated: false,
+            content_type: format!("text/plain; token={TOKEN}"),
+            body_bytes: 0,
+            excerpt: format!("token={TOKEN}"),
+            body: String::new(),
+            body_truncated: false,
+        }],
+        limitation: String::new(),
+        diff: Vec::new(),
+    }));
+    let other = finding(
+        &mission,
+        FindingKind::Other(format!("kind-{TOKEN}")),
+        None,
+        "x",
+    );
+    let masked = SessionReport::build(mission, vec![secret, other], vec![]).redacted();
+    let text = serde_json::to_string(&masked).unwrap();
+    assert!(!text.contains(TOKEN), "{text}");
+    assert!(text.contains(PLAINTEXT), "secret plaintext is kept: {text}");
+}

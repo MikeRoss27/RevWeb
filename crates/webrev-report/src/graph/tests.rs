@@ -474,3 +474,40 @@ fn masking_keeps_browser_identities_distinct_without_inventing_edges() {
         .iter()
         .all(|(_, _, relation)| *relation != "requests"));
 }
+
+/// PERF-10: matching is indexed, caps apply during construction. A
+/// findings×endpoints product (20k×20k here) must stay structurally
+/// bounded; no timing assertion (flaky), the bound itself is the proof
+/// the quadratic scan is gone — it would also blow the node cap only
+/// after building every candidate list.
+#[test]
+fn large_graph_stays_bounded_with_indexed_matching() {
+    let mission = Mission::new("graph", Scope::new(vec!["x.test".into()], vec![]), vec![]);
+    let sid = mission.id;
+    let endpoints: Vec<Endpoint> = (0..20_000)
+        .map(|i| {
+            Endpoint::new(
+                format!("https://x.test/api/{i}"),
+                Method::Get,
+                Source::JsAst,
+            )
+        })
+        .collect();
+    let findings: Vec<Finding> = (0..20_000)
+        .map(|i| {
+            Finding::new(
+                sid,
+                FindingKind::Endpoint,
+                Some(format!("https://x.test/api/{i}?p{i}=1")),
+                format!("GET https://x.test/api/{i}"),
+                Confidence::High,
+                Provenance::new(Source::JsAst, Some("https://x.test/app.js".into())),
+            )
+        })
+        .collect();
+    let report = SessionReport::build(mission, findings, endpoints);
+    let graph = report.relation_graph(opts(ReportFormat::Dot));
+    assert!(graph.nodes().len() <= MAX_GRAPH_NODES);
+    assert!(graph.edges().len() <= MAX_GRAPH_EDGES);
+    assert!(graph.is_truncated());
+}

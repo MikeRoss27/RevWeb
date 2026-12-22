@@ -1,6 +1,7 @@
 // crates/webrev-core/src/model/endpoint.rs
 //! Network endpoints discovered during analysis, plus their provenance enums.
 
+use crate::security::sanitize::redact_url;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -17,6 +18,8 @@ pub enum Method {
     Patch,
     Head,
     Options,
+    /// Also the tolerant-read fallback for an unknown future method.
+    #[serde(other)]
     Unknown,
 }
 
@@ -74,6 +77,9 @@ pub enum Source {
     /// parameter fuzzing, open-redirect and IDOR-lite detection) rather than
     /// passive observation.
     Active,
+    /// A source this binary does not know (tolerant read, RUST-9).
+    #[serde(other)]
+    Unknown,
 }
 
 impl fmt::Display for Source {
@@ -86,6 +92,7 @@ impl fmt::Display for Source {
             Self::SourceMap => "sourcemap",
             Self::Manifest => "manifest",
             Self::Active => "active",
+            Self::Unknown => "unknown",
         };
         f.write_str(s)
     }
@@ -94,12 +101,26 @@ impl fmt::Display for Source {
 /// Strength of the evidence for an endpoint route. The ordering is intentional:
 /// a route inferred from a normalized path is weaker than one present in
 /// static assets, which is weaker than a request observed on the wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// Deserialization is tolerant (RUST-9): an unknown future tier
+/// reads as the weakest, `Inferred`, never inflating evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndpointConfidence {
     Inferred,
     Static,
     Observed,
+}
+
+impl<'de> serde::Deserialize<'de> for EndpointConfidence {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(
+            match <String as serde::Deserialize>::deserialize(deserializer)?.as_str() {
+                "static" => Self::Static,
+                "observed" => Self::Observed,
+                _ => Self::Inferred,
+            },
+        )
+    }
 }
 
 impl EndpointConfidence {
@@ -140,6 +161,7 @@ impl Source {
             Self::JsAst | Self::JsRegex | Self::Html | Self::SourceMap | Self::Manifest => {
                 EndpointConfidence::Static
             }
+            Self::Unknown => EndpointConfidence::Inferred,
         }
     }
 }
@@ -153,7 +175,10 @@ impl Source {
 pub enum EndpointScope {
     /// Same-origin or in-scope host: part of the target's surface.
     Internal,
-    /// Out-of-scope host: a third-party reference.
+    /// Out-of-scope host: a third-party reference. Also the
+    /// tolerant-read fallback: an unknown scope is never assumed
+    /// in-scope.
+    #[serde(other)]
     External,
 }
 
@@ -175,7 +200,9 @@ impl fmt::Display for EndpointScope {
 }
 
 /// A concrete request target discovered during analysis.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// `Debug` redacts the URL (RUST-8): concrete URLs carry object ids
+/// and sometimes tokens in the query string.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Endpoint {
     pub url: String,
     pub method: Method,
@@ -188,6 +215,18 @@ pub struct Endpoint {
     /// the scope, so this defaults to [`EndpointScope::Internal`] and is set
     /// authoritatively by the store stage via [`Endpoint::with_scope`].
     pub scope: EndpointScope,
+}
+
+impl fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Endpoint")
+            .field("url", &redact_url(&self.url))
+            .field("method", &self.method)
+            .field("source", &self.source)
+            .field("confidence", &self.confidence)
+            .field("scope", &self.scope)
+            .finish()
+    }
 }
 
 impl Endpoint {

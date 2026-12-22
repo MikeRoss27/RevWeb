@@ -1,11 +1,17 @@
 # crates/webrev-tui/Cargo.toml
 [package]
+# Internal workspace crate: distributed as binaries via GitHub
+# releases, never published to crates.io (RUST-10).
+publish = false
 name = "webrev-tui"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+
+[lints]
+workspace = true
 
 [lib]
 name = "webrev_tui"

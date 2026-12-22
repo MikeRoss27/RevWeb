@@ -30,6 +30,9 @@ pub(super) const FALLBACK_SINK_PATTERNS: &[(&str, &str)] = &[
         r"(?i)location\.href\s*=[^=]",
         "location.href assignment (navigation sink)",
     ),
+    (r"(?i)\.srcdoc\s*=[^=]", "srcdoc assignment (DOM-XSS sink)"),
+    (r"(?i)\.sethtmlunsafe\s*\(", "setHTMLUnsafe() sink"),
+    (r"\.html\s*\(", "jQuery .html() sink"),
 ];
 
 /// WebAssembly reference patterns, reported as-is at `Low`.
@@ -51,14 +54,70 @@ pub(super) const TAINT_SINK_HINTS: &[&str] = &[
     "setattribute",
     "dangerouslysetinnerhtml",
     "__html",
+    "srcdoc",
+    "sethtmlunsafe",
+    ".html(",
+    "append(",
+    "prepend(",
+    "replacewith(",
+    "settimeout",
+    "setinterval",
+    ".href",
+    "formaction",
+    ".action",
+    ".src",
+    "createcontextualfragment",
+    "$(",
+    "jquery(",
+    ".assign(",
+    ".replace(",
+    "window.open",
+    "open(",
 ];
 
 pub(super) const NAVIGATION_SINK_HINT: &str =
-    r"(?i)\b(?:(?:window|self)\s*\.\s*)?location(?:\s*\.\s*href)?\s*=";
+    r"(?i)\b(?:(?:window|self)\s*\.\s*)?location(?:\s*\.\s*href)?\s*(?:\+|\|\||&&|\?\?)?=";
 
 /// String methods whose results cannot carry attacker-controlled markup or
 /// code: they return only a number or boolean. Keeping these out of string
 /// sinks prevents index/predicate values from being mistaken for tainted text.
+/// Bare-identifier calls whose result cannot carry the argument's text
+/// (numeric/boolean coercion or a normalised date string).
+pub(super) const NON_STRING_PLAIN_CALLS: &[&str] = &[
+    "Number",
+    "Boolean",
+    "BigInt",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "Date",
+    "Symbol",
+];
+
+/// Method calls whose result is not derived from their arguments
+/// (side-effect-only DOM/storage/event APIs returning `undefined` or a
+/// node), so a tainted argument must not taint the result.
+pub(super) const SIDE_EFFECT_METHOD_CALLS: &[&str] = &[
+    "setItem",
+    "removeItem",
+    "addEventListener",
+    "removeEventListener",
+    "preventDefault",
+    "stopPropagation",
+    "stopImmediatePropagation",
+    "focus",
+    "blur",
+    "click",
+    "remove",
+    "appendChild",
+    "insertBefore",
+    "replaceChild",
+    "setAttribute",
+    "removeAttribute",
+    "toggleAttribute",
+];
+
 pub(super) const NON_STRING_RESULT_CALLS: &[&str] = &[
     "charCodeAt",
     "codePointAt",

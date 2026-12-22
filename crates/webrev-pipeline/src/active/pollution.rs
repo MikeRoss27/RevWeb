@@ -8,7 +8,7 @@
 use super::{
     client::vuln_finding, evidence::attach, transport::ProbeClient, urls::append_query_pair,
 };
-use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId};
+use webrev_core::{Confidence, EvidenceVerdict, Finding, SessionId, Severity};
 
 /// Marker key the probes try to set on the prototype.
 const MARKER: &str = "webrevpp";
@@ -50,7 +50,7 @@ pub(super) async fn check_prototype_pollution(
                 session,
                 &url,
                 format!("possible prototype pollution: {detail} by '{payload}'"),
-                Confidence::Low,
+                Confidence::Low, Severity::Low,
             ),
             "prototype_pollution",
             None,

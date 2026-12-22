@@ -203,7 +203,10 @@ mod tests {
             ContentKind::Html,
             "<html><body>plain page</body></html>",
         );
-        assert!(NextJsExtractor::new().extract(&input).is_empty());
+        assert_eq!(
+            NextJsExtractor::new().extract(&input),
+            [] as [webrev_core::Finding; 0]
+        );
     }
 
     #[test]
@@ -238,7 +241,10 @@ mod tests {
     fn unrecognized_manifest_shape_yields_nothing_rather_than_guessing() {
         let js = "self.__BUILD_MANIFEST = someFutureFormatFunction();";
         let input = ExtractInput::new(SessionId::new(), None, ContentKind::JavaScript, js);
-        assert!(NextJsExtractor::new().extract(&input).is_empty());
+        assert_eq!(
+            NextJsExtractor::new().extract(&input),
+            [] as [webrev_core::Finding; 0]
+        );
     }
 
     #[test]
@@ -249,6 +255,9 @@ mod tests {
             ContentKind::JavaScript,
             "console.log('hello');",
         );
-        assert!(NextJsExtractor::new().extract(&input).is_empty());
+        assert_eq!(
+            NextJsExtractor::new().extract(&input),
+            [] as [webrev_core::Finding; 0]
+        );
     }
 }

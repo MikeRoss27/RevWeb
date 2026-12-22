@@ -123,6 +123,22 @@ pub struct Sanitizer {
     /// `PHPSESSID`, ...). The value is masked whatever its shape, from four
     /// characters up, except literals such as `true` or `null`.
     credential_values: Regex,
+    /// Short values under exact session/auth names in assignment or JSON
+    /// shape (`session=abc123`, `"jwt":"abc123"`). Colon prose
+    /// (`session: connected-and-healthy`) deliberately does not match.
+    short_credential_values: Regex,
+    /// `Authorization: <scheme> <credential>` / `Proxy-Authorization: ...`
+    /// header lines: the whole value is masked whatever the scheme
+    /// (`Basic`, `Bearer`, `Digest`, vendor schemes), because the named
+    /// patterns only see the scheme word as the value and stop at the space.
+    authorization_values: Regex,
+    /// Bare `<scheme> <credential>` mentions in free text (`Bearer <token>`
+    /// outside a header line). The credential must look like one (length
+    /// plus a digit, mixed case, or token punctuation) so prose such as
+    /// "basic authentication" survives.
+    auth_schemes: Regex,
+    /// PEM private-key blocks, whole or truncated (no END line).
+    pem_blocks: Regex,
 }
 
 impl Sanitizer {
@@ -162,20 +178,40 @@ impl Sanitizer {
         )
         .expect("constant sanitizer pattern must compile");
         let credential_values = Regex::new(
-            r#"(?im)((?:^|[^A-Za-z0-9_\-.])["']?[A-Za-z0-9_\-.]*?(?:password|passwd|passphrase|pwd|secret|api[_\-]?key|access[_\-]?token|refresh[_\-]?token|id[_\-]?token|auth[_\-]?token|token|private[_\-]?key|session[_\-]?id|sessid|sid)["']?\s*[:=]\s*["']?)([^\s"'&;,<>{}\[\]()]{4,})"#,
+            r#"(?im)((?:^|[^A-Za-z0-9_\-.])["']?[A-Za-z0-9_\-.]*?(?:password|passwd|passphrase|pwd|secret|api[_\-]?key|access[_\-]?token|refresh[_\-]?token|id[_\-]?token|auth[_\-]?token|token|private[_\-]?key|session[_\-]?id|sessid|sid)["']?\s*[:=]\s*["']?)([^\s"'&;,<>{}\[\]()]{4,}|[0-9]+(?:\.[0-9]+)?)"#,
+        )
+        .expect("constant sanitizer pattern must compile");
+        let short_credential_values = Regex::new(
+            r#"(?im)((?:^|[^A-Za-z0-9_\-.])(?:["'](?:session|auth|jwt|csrf|xsrf|cookie)["']\s*:\s*["']?|["']?(?:session|auth|jwt|csrf|xsrf|cookie)["']?\s*=\s*["']?))([^\s"'&;,<>{}\[\]()]{4,})"#,
+        )
+        .expect("constant sanitizer pattern must compile");
+        let authorization_values = Regex::new(
+            r#"(?im)((?:proxy-)?authorization["']?\s*[:=]\s*["']?)(?:[A-Za-z][A-Za-z0-9_\-]*\s+(?:[A-Za-z][A-Za-z0-9_\-]*=(?:"[^"\r\n]*"|[^\s,;]+)(?:\s*,\s*[A-Za-z][A-Za-z0-9_\-]*=(?:"[^"\r\n]*"|[^\s,;]+))*|[^\s"',;{}]{2,})|[^\s"',;{}]{2,})"#,
+        )
+        .expect("constant sanitizer pattern must compile");
+        let auth_schemes = Regex::new(
+            r"(?i)\b(Basic|Bearer|Digest|Negotiate|NTLM|Token)\s+([A-Za-z0-9\-_.~+/=%]{8,})",
+        )
+        .expect("constant sanitizer pattern must compile");
+        let pem_blocks = Regex::new(
+            r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\z)",
         )
         .expect("constant sanitizer pattern must compile");
         Self {
             patterns,
             named_values,
             credential_values,
+            short_credential_values,
+            authorization_values,
+            auth_schemes,
+            pem_blocks,
         }
     }
 
     /// Replace every secret-looking substring with `[REDACTED]`.
     #[must_use]
     pub fn scrub(&self, text: &str) -> String {
-        let mut out = text.to_owned();
+        let mut out = self.pem_blocks.replace_all(text, REDACTED).into_owned();
         for re in &self.patterns {
             out = re.replace_all(&out, "[REDACTED]").into_owned();
         }
@@ -198,7 +234,43 @@ impl Sanitizer {
                 }
             })
             .into_owned();
-        self.credential_values
+        let out = self
+            .authorization_values
+            .replace_all(&out, |caps: &regex::Captures<'_>| {
+                format!("{}{REDACTED}", &caps[1])
+            })
+            .into_owned();
+        let out = self
+            .auth_schemes
+            .replace_all(&out, |caps: &regex::Captures<'_>| {
+                let value = &caps[2];
+                let credential_shaped = value.bytes().any(|b| b.is_ascii_digit())
+                    || (value.bytes().any(|b| b.is_ascii_lowercase())
+                        && value.bytes().any(|b| b.is_ascii_uppercase()))
+                    || value
+                        .bytes()
+                        .any(|b| matches!(b, b'-' | b'_' | b'.' | b'+' | b'/' | b'='));
+                if credential_shaped {
+                    format!("{} {REDACTED}", &caps[1])
+                } else {
+                    caps[0].to_owned()
+                }
+            })
+            .into_owned();
+        let out = self
+            .credential_values
+            .replace_all(&out, |caps: &regex::Captures<'_>| {
+                let literal = ["true", "false", "null", "none", "undefined"]
+                    .iter()
+                    .any(|l| caps[2].eq_ignore_ascii_case(l));
+                if literal {
+                    caps[0].to_owned()
+                } else {
+                    format!("{}{REDACTED}", &caps[1])
+                }
+            })
+            .into_owned();
+        self.short_credential_values
             .replace_all(&out, |caps: &regex::Captures<'_>| {
                 let literal = ["true", "false", "null", "none", "undefined"]
                     .iter()
@@ -212,12 +284,24 @@ impl Sanitizer {
             .into_owned()
     }
 
+    /// Scrub free text for a `Debug` rendering (RUST-8), reusing one
+    /// process-wide sanitizer instead of recompiling its patterns per
+    /// `{:?}`. URLs inside the text are redacted first.
+    #[must_use]
+    pub fn scrub_for_debug(text: &str) -> String {
+        static SANITIZER: OnceLock<Sanitizer> = OnceLock::new();
+        SANITIZER
+            .get_or_init(Sanitizer::with_default_patterns)
+            .scrub(&redact_url(text))
+    }
+
     /// Redact the value of a sensitive header, passing other headers through.
     #[must_use]
     pub fn scrub_header(&self, name: &str, value: &str) -> String {
         if Self::SENSITIVE_HEADERS
             .iter()
-            .any(|h| h.eq_ignore_ascii_case(name))
+            .any(|h| h.eq_ignore_ascii_case(name.trim()))
+            || names::is_credential_name(name.trim())
         {
             "[REDACTED]".to_owned()
         } else {
@@ -283,6 +367,21 @@ mod tests {
             s.scrub_header("Accept", "application/json"),
             "application/json"
         );
+        for name in ["X-Auth-Token", "Api-Key", "X-Session-Id", "Private-Token"] {
+            assert_eq!(s.scrub_header(name, "abc123"), "[REDACTED]", "{name}");
+        }
+        for input in [
+            "Cookie: session=abc123; theme=dark",
+            "auth=abc123",
+            "jwt=abc123",
+            "csrf=abc123",
+        ] {
+            assert!(
+                !s.scrub(input).contains("abc123"),
+                "{input}: {}",
+                s.scrub(input)
+            );
+        }
     }
 
     #[test]
@@ -404,5 +503,85 @@ mod tests {
         let a = Sanitizer::fingerprint(&SessionKey::generate(), "hunter2");
         let b = Sanitizer::fingerprint(&SessionKey::generate(), "hunter2");
         assert_ne!(a, b);
+    }
+    #[test]
+    fn scrubs_authorization_schemes_basic_bearer_and_vendor() {
+        let s = Sanitizer::with_default_patterns();
+        for (input, canary) in [
+            (
+                "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+                "dXNlcjpwYXNzd29yZA==",
+            ),
+            (
+                "Authorization: Bearer opaque-token-123456",
+                "opaque-token-123456",
+            ),
+            (
+                "authorization: Digest username=\"u\", response=abc123",
+                "response=abc123",
+            ),
+            (
+                "Proxy-Authorization: Basic cHJveHk6c2VjcmV0",
+                "cHJveHk6c2VjcmV0",
+            ),
+            (r#"{"authorization":"Bearer abcdef123456"}"#, "abcdef123456"),
+            (
+                "sent Bearer Zk3Jq9XvT2bLm8Rw4NpYs7Ad upstream",
+                "Zk3Jq9XvT2bLm8Rw4NpYs7Ad",
+            ),
+            ("Basic dXNlcjpwYXNz was used", "dXNlcjpwYXNz"),
+        ] {
+            let out = s.scrub(input);
+            assert!(!out.contains(canary), "{input} -> {out}");
+            assert!(out.contains("[REDACTED]"), "{input} -> {out}");
+        }
+        // Prose mentioning a scheme is not a credential.
+        for plain in [
+            "basic authentication is enabled",
+            "the bearer token expired",
+        ] {
+            assert_eq!(s.scrub(plain), plain);
+        }
+    }
+
+    #[test]
+    fn scrubs_pem_private_key_blocks_whole_and_truncated() {
+        let s = Sanitizer::with_default_patterns();
+        let pem = "key:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAcanarymaterial1234567890\n-----END RSA PRIVATE KEY-----\nafter";
+        let out = s.scrub(pem);
+        assert!(!out.contains("canarymaterial"), "{out}");
+        assert!(!out.contains("PRIVATE KEY"), "{out}");
+        assert!(out.starts_with("key:") && out.ends_with("after"), "{out}");
+        let truncated = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgcanarytruncated";
+        assert!(!s.scrub(truncated).contains("canarytruncated"));
+        let openssh = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktcanary\n-----END OPENSSH PRIVATE KEY-----";
+        assert!(!s.scrub(openssh).contains("canary"));
+        // A public certificate is not a secret and stays readable.
+        let cert = "-----BEGIN CERTIFICATE-----\nMIIBpublicmaterial\n-----END CERTIFICATE-----";
+        assert_eq!(s.scrub(cert), cert);
+    }
+
+    #[test]
+    fn scrubs_numeric_password_values() {
+        let s = Sanitizer::with_default_patterns();
+        for (input, expected) in [
+            (r#"{"password": 123456}"#, r#"{"password": [REDACTED]}"#),
+            (r#"{"password": 123}"#, r#"{"password": [REDACTED]}"#),
+            ("pin password=42 ok", "pin password=[REDACTED] ok"),
+            (
+                r#"{"db_password": 9876.5}"#,
+                r#"{"db_password": [REDACTED]}"#,
+            ),
+        ] {
+            assert_eq!(s.scrub(input), expected, "input: {input}");
+        }
+        // Counters and ids under non-credential names stay.
+        for plain in [
+            r#"{"token_count": 1234}"#,
+            r#"{"order_id": 123456}"#,
+            "tokens: 42",
+        ] {
+            assert_eq!(s.scrub(plain), plain);
+        }
     }
 }

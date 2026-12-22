@@ -1,12 +1,24 @@
 //! One scope gate, request budget, cancellation and body bound for every probe.
+mod excerpt;
+#[cfg(test)]
+mod tests;
+
 use super::client::{apply_headers, build_probe_client};
-use crate::stages::sleep_with_jitter;
+use crate::stages::pacing_delay;
+#[cfg(test)]
+use excerpt::MIN_PROTECTED_RUN;
+use excerpt::{safe_char_prefix, EXCERPT_LIMIT};
+use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
 };
+use std::time::Instant;
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
-use webrev_core::{ActiveCoverage, AuthConfig, OpsecConfig, ResponseObservation, Result, Scope};
+use webrev_core::{
+    auth_origin_allows, ActiveCoverage, AuthConfig, OpsecConfig, ResponseObservation, Result, Scope,
+};
 
 pub(super) struct ProbeClient<'a> {
     client: reqwest::Client,
@@ -16,6 +28,37 @@ pub(super) struct ProbeClient<'a> {
     coverage: Mutex<ActiveCoverage>,
     last_recorded: Mutex<(usize, usize, usize, usize, usize, usize)>,
     reserved_requests: AtomicUsize,
+    /// Bounds simultaneous wire requests to `opsec.max_concurrency`
+    /// (PERF-5: the active scan used to ignore it and run serially).
+    concurrency: Semaphore,
+    /// Global pacing gate: the next request may not *start* before this
+    /// instant. The opsec delay is a rate limit on request starts across
+    /// the whole scan — parallelism overlaps response latency with the
+    /// pacing interval instead of paying the delay serially per request,
+    /// and never multiplies the configured rate.
+    next_start: Mutex<Instant>,
+    /// Per-check wire counters, attributed via [`CURRENT_CHECK`] so
+    /// parallel checks cannot pollute each other's coverage (the old
+    /// global-delta attribution only worked serially).
+    check_stats: Mutex<BTreeMap<(&'static str, u64), CheckStats>>,
+    next_check_id: AtomicUsize,
+}
+
+#[derive(Default, Clone, Copy)]
+struct CheckStats {
+    inconclusive: usize,
+    sent: usize,
+    responses: usize,
+    refused: usize,
+    errors: usize,
+    oversized: usize,
+    scope_refused: usize,
+}
+
+tokio::task_local! {
+    /// Name of the check currently running on this task, for coverage
+    /// attribution. Set by [`ProbeClient::recorded`].
+    static CURRENT_CHECK: (&'static str, u64);
 }
 
 pub(super) struct ProbeResponse {
@@ -64,66 +107,6 @@ impl ProbeResponse {
     }
 }
 
-/// Largest excerpt kept per observation, in characters.
-const EXCERPT_LIMIT: usize = 256;
-
-/// Characters that make up every secret shape `Sanitizer` recognises: the
-/// base64url/hex alphabet plus the separators used by JWTs, vendor-prefixed
-/// tokens and `key=value` assignments (`.`, `-`, `_`, `+`, `/`, `=`, `%`,
-/// `~`). A run of these is treated as one token for truncation purposes.
-fn is_token_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~' | '+' | '/' | '=' | '%')
-}
-
-/// Shortest run worth protecting. Below this, a value is too short to be
-/// flagged as a secret by `Sanitizer` anyway (its shortest unnamed-token
-/// heuristic requires 16 characters), so there is nothing a mid-run cut could
-/// hide that redaction would otherwise have caught.
-const MIN_PROTECTED_RUN: usize = 12;
-
-/// Bound on how much a cut point may retreat to avoid splitting a run. Well
-/// past the length of every token `Sanitizer` recognises by structure alone
-/// (a JWT with a handful of claims runs well under this), so a real secret
-/// is always dropped whole; past this bound the kept text is almost
-/// certainly one long opaque blob (base64 image data, a minified file, ...)
-/// rather than a secret, and retreating further would cost more of the
-/// excerpt than it protects.
-const MAX_RETREAT: usize = 200;
-
-/// A prefix of at most `limit` characters that never ends partway through a
-/// run of [`is_token_char`] characters long enough to be secret-shaped
-/// ([`MIN_PROTECTED_RUN`] or more already included). When the naive cut at
-/// `limit` would split such a run, the cut retreats to the run's start
-/// instead, up to [`MAX_RETREAT`] characters back; past that bound the excerpt
-/// would shrink too much to stay useful, so the naive cut is kept and the
-/// (necessarily partial, and very likely harmless) remainder is left to
-/// `Sanitizer`, as before.
-fn safe_char_prefix(text: &str, limit: usize) -> String {
-    let mut chars = text.char_indices();
-    let Some((cut_byte, _)) = chars.by_ref().nth(limit) else {
-        // Fewer than `limit` characters: nothing is cut.
-        return text.to_owned();
-    };
-    let first_excluded = text[cut_byte..].chars().next();
-    let kept = &text[..cut_byte];
-    let last_included = kept.chars().next_back();
-    let splitting_a_run = matches!((last_included, first_excluded), (Some(a), Some(b)) if is_token_char(a) && is_token_char(b));
-    if !splitting_a_run {
-        return kept.to_owned();
-    }
-    let run_start = kept
-        .char_indices()
-        .rev()
-        .take_while(|&(_, c)| is_token_char(c))
-        .last()
-        .map_or(0, |(i, _)| i);
-    let run_chars = kept[run_start..].chars().count();
-    if !(MIN_PROTECTED_RUN..=MAX_RETREAT).contains(&run_chars) {
-        return kept.to_owned();
-    }
-    kept[..run_start].to_owned()
-}
-
 impl<'a> ProbeClient<'a> {
     pub fn new(
         opsec: &'a OpsecConfig,
@@ -141,6 +124,10 @@ impl<'a> ProbeClient<'a> {
             }),
             last_recorded: Mutex::new((0, 0, 0, 0, 0, 0)),
             reserved_requests: AtomicUsize::new(0),
+            concurrency: Semaphore::new(opsec.max_concurrency.max(1)),
+            next_start: Mutex::new(Instant::now()),
+            check_stats: Mutex::new(BTreeMap::new()),
+            next_check_id: AtomicUsize::new(0),
         })
     }
 
@@ -158,7 +145,55 @@ impl<'a> ProbeClient<'a> {
         self.cancel.is_cancelled() || self.coverage().budget_exhausted
     }
 
-    pub fn record_check(&self, name: &str, findings: usize) {
+    /// Run one check with coverage attribution, then record it. Parallel
+    /// checks each carry their own name in task-local storage, so their
+    /// wire counters stay separate.
+    pub async fn recorded<T>(
+        &self,
+        name: &'static str,
+        check: impl std::future::Future<Output = T>,
+        findings: impl FnOnce(&T) -> usize,
+    ) -> T {
+        let id = self.next_check_id.fetch_add(1, Ordering::SeqCst) as u64;
+        let result = CURRENT_CHECK.scope((name, id), check).await;
+        self.record_check_inner(name, Some(id), findings(&result));
+        result
+    }
+
+    fn bump(&self, update: impl FnOnce(&mut CheckStats)) {
+        let _ = CURRENT_CHECK.try_with(|key| {
+            let mut stats = self.check_stats.lock().expect("check stats lock");
+            update(stats.entry(*key).or_default());
+        });
+    }
+
+    fn current_check_errors(&self) -> Option<usize> {
+        CURRENT_CHECK
+            .try_with(|key| {
+                self.check_stats
+                    .lock()
+                    .expect("check stats lock")
+                    .get(key)
+                    .map_or(0, |stats| stats.errors)
+            })
+            .ok()
+    }
+
+    #[cfg(test)]
+    pub fn record_check(&self, name: &'static str, findings: usize) {
+        self.record_check_inner(name, None, findings);
+    }
+
+    fn record_check_inner(&self, name: &'static str, id: Option<u64>, findings: usize) {
+        // Per-invocation counters when the check ran under `recorded`
+        // (parallel checks with the same name stay separate); the
+        // legacy global delta otherwise.
+        let attributed = id.and_then(|id| {
+            self.check_stats
+                .lock()
+                .expect("check stats lock")
+                .remove(&(name, id))
+        });
         let mut last = self.last_recorded.lock().expect("check counters lock");
         self.update(|c| {
             let now = (
@@ -169,12 +204,28 @@ impl<'a> ProbeClient<'a> {
                 c.oversized_responses,
                 c.out_of_scope,
             );
-            let sent = now.0.saturating_sub(last.0);
-            let responses = now.1.saturating_sub(last.1);
-            let refused = now.2.saturating_sub(last.2);
-            let errors = now.3.saturating_sub(last.3);
-            let oversized = now.4.saturating_sub(last.4);
-            let scope_refused = now.5.saturating_sub(last.5);
+            let (sent, responses, refused, errors, oversized, scope_refused, inconclusive) =
+                if let Some(stats) = attributed {
+                    (
+                        stats.sent,
+                        stats.responses,
+                        stats.refused,
+                        stats.errors,
+                        stats.oversized,
+                        stats.scope_refused,
+                        stats.inconclusive,
+                    )
+                } else {
+                    (
+                        now.0.saturating_sub(last.0),
+                        now.1.saturating_sub(last.1),
+                        now.2.saturating_sub(last.2),
+                        now.3.saturating_sub(last.3),
+                        now.4.saturating_sub(last.4),
+                        now.5.saturating_sub(last.5),
+                        usize::MAX,
+                    )
+                };
             let check = c.checks.entry(name.into()).or_default();
             check.attempted += 1;
             if sent == 0 {
@@ -191,7 +242,7 @@ impl<'a> ProbeClient<'a> {
                 && scope_refused == 0
                 && errors == 0
                 && oversized == 0
-                && check.inconclusive == 0
+                && inconclusive == 0
             {
                 check.negative += 1;
             }
@@ -218,18 +269,39 @@ impl<'a> ProbeClient<'a> {
     }
 
     pub fn inconclusive(&self, name: &str) {
+        let _ = CURRENT_CHECK.try_with(|key| {
+            if key.0 == name {
+                self.check_stats
+                    .lock()
+                    .expect("check stats lock")
+                    .entry(*key)
+                    .or_default()
+                    .inconclusive += 1;
+            }
+        });
         self.update(|c| c.checks.entry(name.into()).or_default().inconclusive += 1);
+    }
+
+    /// Mission credentials for `url`, or `None`: `auth=false` (anonymous
+    /// control) omits every mission header, and even with `auth=true` the
+    /// headers ride only to an exact seeded origin — never to a sibling
+    /// subdomain, another port, or an `https`→`http` downgrade inside scope.
+    fn mission_headers(&self, url: &str, auth: bool) -> Option<Vec<(String, String)>> {
+        (auth && auth_origin_allows(&self.opsec.auth_origins, url))
+            .then(|| self.opsec.auth.effective_headers())
     }
 
     /// No redirects, retries, cookie jar or ambient credentials. `auth=false`
     /// omits every mission header; URL query material is still part of the URL.
     pub async fn get(&self, url: &str, auth: bool, origin: Option<&str>) -> Option<ProbeResponse> {
-        let headers = auth.then(|| self.opsec.auth.effective_headers());
+        let headers = self.mission_headers(url, auth);
         self.with_retry(url, headers.as_deref(), origin, None, None)
             .await
     }
 
-    /// Send a bounded GET under an explicitly supplied account. The same
+    /// Send a bounded GET under an explicitly supplied account (BOLA: the
+    /// account material exists to replay captured requests to their captured
+    /// origins, gated by the explicit scope the CLI authorized). The same
     /// scope, DNS pinning, request budget and redirect policy apply.
     pub async fn get_as(&self, url: &str, account: &AuthConfig) -> Option<ProbeResponse> {
         let headers = account.effective_headers();
@@ -249,7 +321,7 @@ impl<'a> ProbeClient<'a> {
         auth: bool,
         body: &'static str,
     ) -> Option<ProbeResponse> {
-        let headers = auth.then(|| self.opsec.auth.effective_headers());
+        let headers = self.mission_headers(url, auth);
         self.with_retry(url, headers.as_deref(), None, Some(body), None)
             .await
     }
@@ -266,7 +338,7 @@ impl<'a> ProbeClient<'a> {
         body: &'static str,
         accept: &'static str,
     ) -> Option<ProbeResponse> {
-        let headers = auth.then(|| self.opsec.auth.effective_headers());
+        let headers = self.mission_headers(url, auth);
         self.with_retry(url, headers.as_deref(), None, Some(body), Some(accept))
             .await
     }
@@ -279,14 +351,21 @@ impl<'a> ProbeClient<'a> {
         post_body: Option<&'static str>,
         accept: Option<&'static str>,
     ) -> Option<ProbeResponse> {
-        let failures = self.coverage().transport_errors;
+        // Retry only on *this* check's transport failure: under
+        // parallelism another check's error must not trigger our retry.
+        let failures = self
+            .current_check_errors()
+            .unwrap_or_else(|| self.coverage().transport_errors);
         let response = self
             .send_once(url, headers, origin, post_body, accept)
             .await;
+        let failures_now = self
+            .current_check_errors()
+            .unwrap_or_else(|| self.coverage().transport_errors);
         // One explicitly counted retry for a transport failure. This goes
         // through the same budget, delay and cancellation gates; hidden
         // HTTP-client retries remain disabled. Failures stay in coverage.
-        if response.is_none() && self.coverage().transport_errors > failures && !self.stopped() {
+        if response.is_none() && failures_now > failures && !self.stopped() {
             return self
                 .send_once(url, headers, origin, post_body, accept)
                 .await;
@@ -349,6 +428,7 @@ impl<'a> ProbeClient<'a> {
             || !self.scope.allows(url)
         {
             self.update(|c| c.out_of_scope += 1);
+            self.bump(|stats| stats.scope_refused += 1);
             return None;
         }
         if self.stopped() {
@@ -356,6 +436,8 @@ impl<'a> ProbeClient<'a> {
         }
         // Reserve a slot before the delay await. Concurrent endpoint probes
         // must not all pass a check-then-increment budget gate together.
+        // `try_update` is stable only since 1.95; MSRV is 1.89.
+        #[allow(deprecated)]
         let reservation =
             self.reserved_requests
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |reserved| {
@@ -365,13 +447,30 @@ impl<'a> ProbeClient<'a> {
             self.update(|c| c.budget_exhausted = true);
             return None;
         };
+        // Concurrency bound first, then the global pacing gate: at most
+        // `max_concurrency` requests on the wire, starts spaced by the
+        // sampled opsec delay across the whole scan.
+        let _permit = tokio::select! {
+            () = self.cancel.cancelled() => return None,
+            permit = self.concurrency.acquire() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return None,
+            },
+        };
+        let start_at = {
+            let mut next = self.next_start.lock().expect("pacing lock");
+            let start = (*next).max(Instant::now());
+            *next = start + pacing_delay(self.opsec, 0);
+            start
+        };
         tokio::select! {
             () = self.cancel.cancelled() => return None,
-            () = sleep_with_jitter(self.opsec, 0) => {},
+            () = tokio::time::sleep_until(start_at.into()) => {}
         }
         let method: &'static str = if post_body.is_some() { "POST" } else { "GET" };
         let request = self.build_request(url, reservation, headers, origin, post_body, accept)?;
         self.update(|c| c.requests += 1);
+        self.bump(|stats| stats.sent += 1);
         let response = tokio::select! {
             () = self.cancel.cancelled() => return None,
             result = request.send() => result,
@@ -380,6 +479,11 @@ impl<'a> ProbeClient<'a> {
             Ok(response) => response,
             Err(error) => {
                 let out_of_scope = error.to_string().contains("outside the configured scope");
+                if out_of_scope {
+                    self.bump(|stats| stats.scope_refused += 1);
+                } else {
+                    self.bump(|stats| stats.errors += 1);
+                }
                 // reqwest errors embed the full URL; log a redacted one.
                 tracing::debug!(url = %webrev_core::redact_url(url), error = %error.without_url(), "active probe request failed");
                 // The resolver deliberately returns PermissionDenied when all
@@ -393,10 +497,17 @@ impl<'a> ProbeClient<'a> {
                 return None;
             }
         };
+        let refused = matches!(response.status().as_u16(), 401 | 403 | 429);
         self.update(|c| {
             c.responses += 1;
-            if matches!(response.status().as_u16(), 401 | 403 | 429) {
+            if refused {
                 c.refused_responses += 1;
+            }
+        });
+        self.bump(|stats| {
+            stats.responses += 1;
+            if refused {
+                stats.refused += 1;
             }
         });
         let status = response.status();
@@ -424,6 +535,7 @@ impl<'a> ProbeClient<'a> {
                 Ok(Some(chunk)) => {
                     if bytes.len().saturating_add(chunk.len()) > self.opsec.active.max_body_bytes {
                         self.update(|c| c.oversized_responses += 1);
+                        self.bump(|stats| stats.oversized += 1);
                         return None;
                     }
                     bytes.extend_from_slice(&chunk);
@@ -431,124 +543,10 @@ impl<'a> ProbeClient<'a> {
                 Ok(None) => return Some(bytes),
                 Err(_) => {
                     self.update(|c| c.transport_errors += 1);
+                    self.bump(|stats| stats.errors += 1);
                     return None;
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn observation_keeps_url_and_excerpt_raw_but_truncated() {
-        let response = ProbeResponse {
-            url: "https://t.test/a?token=url-secret-value".into(),
-            method: "GET",
-            status: reqwest::StatusCode::OK,
-            headers: reqwest::header::HeaderMap::new(),
-            bytes: Vec::new(),
-            authenticated: false,
-        };
-        let body = r#"{"apiKey":"abcdef0123456789xyz","name":"visible"}"#;
-        let observation = response.observation("probe", body);
-        assert!(observation.excerpt.contains("abcdef0123456789xyz"));
-        assert!(observation.excerpt.contains("visible"));
-        assert!(observation.url.contains("url-secret-value"));
-
-        let long = "x".repeat(1000);
-        assert_eq!(response.observation("probe", &long).excerpt.len(), 256);
-    }
-
-    /// Regression for the gap tracked in `goal.md` (Étape 4, "secret coupé
-    /// par la troncature à 256 caractères d'un extrait de sonde"): a
-    /// credential-shaped value that straddles the excerpt limit used to be
-    /// stored as a readable half-value, and `Sanitizer::scrub` (used by
-    /// `--redact`) can need the whole shape of a token to recognise it (a
-    /// JWT's three dot-separated parts, in this case), so the fragment slid
-    /// through unmasked. The fix must drop such a run whole instead of
-    /// slicing it, for every cut point that actually lands inside it.
-    #[test]
-    fn a_token_straddling_the_excerpt_limit_is_dropped_whole_not_split() {
-        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwicm9sZSI6ImFkbWluIn0.c2lnbmF0dXJlYmxvYmJsb2JibG9iYmxvYmJsb2I";
-        let sanitizer = webrev_core::Sanitizer::with_default_patterns();
-        let response = ProbeResponse {
-            url: "https://x.test/r".into(),
-            method: "GET",
-            status: reqwest::StatusCode::OK,
-            headers: reqwest::header::HeaderMap::new(),
-            bytes: Vec::new(),
-            authenticated: false,
-        };
-        let mut covered_a_straddling_cut = false;
-        for pad_len in 100..220 {
-            let pad = "a".repeat(pad_len);
-            // "v" is not a name any of Sanitizer's key-name patterns
-            // recognise, so only the JWT's own three-part structure could
-            // have caught it -- exactly what a mid-token cut breaks.
-            let body = format!(r#"{{"pad":"{pad}","link":"https://x.test/r?v={jwt}"}}"#);
-            let naive: String = body.chars().take(EXCERPT_LIMIT).collect();
-            let naive_ends_mid_jwt = (1..jwt.len()).any(|n| naive.ends_with(&jwt[..n]));
-            if !naive_ends_mid_jwt {
-                continue;
-            }
-            covered_a_straddling_cut = true;
-            let observation = response.observation("probe", &body);
-            let scrubbed = sanitizer.scrub(&observation.excerpt);
-            let leaked = (MIN_PROTECTED_RUN..jwt.len()).find(|&n| scrubbed.contains(&jwt[..n]));
-            assert!(
-                leaked.is_none(),
-                "pad_len={pad_len} leaked {:?} in {scrubbed:?}",
-                leaked.map(|n| &jwt[..n])
-            );
-        }
-        assert!(
-            covered_a_straddling_cut,
-            "no pad length landed the naive cut inside the JWT; test is not exercising the bug"
-        );
-    }
-
-    /// An ordinary excerpt that happens to end exactly on a short,
-    /// non-secret run of word characters is unaffected: nothing retreats
-    /// just because the boundary falls inside a run of letters.
-    #[test]
-    fn a_short_ordinary_run_at_the_boundary_is_not_retreated() {
-        let response = ProbeResponse {
-            url: "https://t.test/a".into(),
-            method: "GET",
-            status: reqwest::StatusCode::OK,
-            headers: reqwest::header::HeaderMap::new(),
-            bytes: Vec::new(),
-            authenticated: false,
-        };
-        // 250 filler characters then a 10-character word straddling the
-        // 256-character limit: too short to be secret-shaped, so the cut
-        // stays at the naive boundary.
-        let body = format!(r#"{}"readability""#, "x".repeat(250));
-        let observation = response.observation("probe", &body);
-        assert_eq!(observation.excerpt.chars().count(), 256);
-    }
-
-    #[tokio::test]
-    async fn scope_refusal_is_recorded_without_counting_a_negative_test() {
-        let opsec = OpsecConfig::default();
-        let scope = Scope::new(vec!["allowed.example".into()], vec![]);
-        let client = ProbeClient::new(&opsec, &scope, CancellationToken::new()).unwrap();
-
-        assert!(client
-            .get("http://outside.invalid/", true, None)
-            .await
-            .is_none());
-        client.record_check("test_check", 0);
-
-        let coverage = client.coverage();
-        assert_eq!(coverage.out_of_scope, 1);
-        let check = &coverage.checks["test_check"];
-        assert_eq!(check.scope_refused, 1);
-        assert_eq!(check.negative, 0);
-        assert_eq!(check.not_executed, 1);
-        assert_eq!(coverage.requests, 0);
     }
 }

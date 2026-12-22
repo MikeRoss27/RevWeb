@@ -3,13 +3,18 @@
 //! return the endpoints observed via injected hooks and CDP network capture.
 
 mod capture;
+mod explore;
 mod provenance;
+mod run;
+
+pub use capture::CaptureTruncation;
+pub use run::run_dynamic_with_report;
 
 use self::capture::{AbortOnDrop, NetworkCapture};
 use crate::hooks;
 use crate::policy::{
-    destructive_keyword, interaction_refusal, request_refusal, DynamicRunReport, InteractionPolicy,
-    RefusalLog, RefusedInteraction,
+    destructive_keyword, interaction_refusal, request_refusal, DomInvaderCoverage,
+    DynamicRunReport, InteractionPolicy, RefusalLog, RefusedInteraction,
 };
 use crate::pool::BrowserPool;
 use crate::profile::BrowserProfile;
@@ -17,33 +22,77 @@ use chromiumoxide::cdp::browser_protocol::emulation::{
     SetGeolocationOverrideParams, SetTimezoneOverrideParams,
 };
 use chromiumoxide::cdp::browser_protocol::fetch::{
-    ContinueRequestParams, EventRequestPaused, FailRequestParams,
+    ContinueRequestParams, EventRequestPaused, FailRequestParams, HeaderEntry,
 };
-use chromiumoxide::cdp::browser_protocol::network::{
-    EnableParams, ErrorReason, Headers, SetExtraHttpHeadersParams,
-};
-use futures::StreamExt;
-use std::collections::BTreeSet;
+use chromiumoxide::cdp::browser_protocol::network::{EnableParams, ErrorReason};
 use std::fmt::Display;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use webrev_core::{Finding, Result, Scope, SessionId};
+use webrev_core::{auth_origin_allows, auth_origins_from_seeds, Finding, Result, Scope, SessionId};
 
 fn browser_request_allowed(scope: &Scope, url: &str) -> bool {
     if url.starts_with("about:") || url.starts_with("data:") || url.starts_with("blob:") {
         return true;
     }
-    (url.starts_with("http://")
-        || url.starts_with("https://")
-        || url.starts_with("ws://")
-        || url.starts_with("wss://"))
-        && !url.split_once("://").is_some_and(|(_, rest)| {
-            rest.split('/')
-                .next()
-                .is_some_and(|authority| authority.contains('@'))
+    // Canonical WHATWG parsing inside the scope gate: userinfo, backslash
+    // and numeric-IP spellings are judged as the host Chromium will use.
+    scope.allows_browser_url(url)
+}
+
+/// Headers to continue a paused request with, when operator credentials
+/// apply: the request's own headers with the auth headers merged over them.
+/// `None` (continue untouched, no credentials) unless the request's exact
+/// origin is a seeded origin — a sibling subdomain or an `https`→`http`
+/// downgrade inside scope receives no auth. This replaces
+/// `Network.setExtraHTTPHeaders`, which attached credentials to *every*
+/// request including WebSocket handshakes to any in-scope host; the
+/// trade-off is that operator auth headers no longer ride WebSocket
+/// handshakes (Fetch interception does not see them), while cookies the
+/// site itself set still do.
+fn auth_continue_headers(
+    auth_origins: &[String],
+    auth_headers: &[(String, String)],
+    request_url: &str,
+    original: &serde_json::Value,
+) -> Option<Vec<HeaderEntry>> {
+    if auth_headers.is_empty() || !auth_origin_allows(auth_origins, request_url) {
+        return None;
+    }
+    let original = original.as_object()?;
+    let mut entries: Vec<HeaderEntry> = original
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .as_str()
+                .map(|value| HeaderEntry::new(name.clone(), value.to_owned()))
         })
-        && scope.allows_browser_url(url)
+        .filter(|entry| {
+            !auth_headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(&entry.name))
+        })
+        .collect();
+    entries.extend(
+        auth_headers
+            .iter()
+            .map(|(name, value)| HeaderEntry::new(name.clone(), value.clone())),
+    );
+    Some(entries)
+}
+
+/// Whether a newly created target must be closed because the policy
+/// cannot intercept it. Fetch interception is attached to the main page
+/// session only; popup and worker targets would otherwise run with no
+/// method policy (scope still applies at the egress proxy). In
+/// `ObserveOnly` they are closed on creation; in `Explore` they are left
+/// alone (their requests pause unanswered at Fetch interception or go
+/// through the scoped proxy — see the coverage limitation text).
+fn should_close_target(policy: InteractionPolicy, target_type: &str, is_main: bool) -> bool {
+    // Fail closed on every non-main target type except the browser
+    // itself: dedicated workers (`worker`), tabs, OOPIF iframes and
+    // worklets are not Fetch-intercepted either, and a future CDP type
+    // must not become a silent policy bypass by omission from a list.
+    !is_main && policy == InteractionPolicy::ObserveOnly && target_type != "browser"
 }
 
 fn browser_err<E: Display>(e: E) -> webrev_core::WebrevError {
@@ -58,16 +107,24 @@ where
     F: std::future::Future<Output = std::result::Result<T, E>>,
     E: Display,
 {
+    with_timeout_dur(cancel, CDP_CALL_TIMEOUT, fut).await
+}
+
+/// [`with_timeout`] with an explicit bound, for setup steps whose
+/// legitimate duration differs (browser launch vs a CDP round-trip).
+async fn with_timeout_dur<F, T, E>(cancel: &CancellationToken, bound: Duration, fut: F) -> Result<T>
+where
+    F: std::future::Future<Output = std::result::Result<T, E>>,
+    E: Display,
+{
     tokio::select! {
-        res = tokio::time::timeout(CDP_CALL_TIMEOUT, fut) => match res {
+        res = tokio::time::timeout(bound, fut) => match res {
             Ok(inner) => inner.map_err(browser_err),
             Err(_) => Err(webrev_core::WebrevError::Browser(
                 "CDP call timed out".to_owned(),
             )),
         },
-        () = cancel.cancelled() => Err(webrev_core::WebrevError::Browser(
-            "cancelled".to_owned(),
-        )),
+        () = cancel.cancelled() => Err(webrev_core::WebrevError::Cancelled),
     }
 }
 
@@ -76,6 +133,16 @@ where
 /// would otherwise hang `run_dynamic` forever since the dwell-deadline is
 /// only checked *between* awaits, not during one.
 const CDP_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bound on acquiring a pooled browser (launch may retry once
+/// unsandboxed, each attempt bounded in the pool).
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(90);
+/// Bound on answering one paused Fetch request. On expiry the
+/// interceptor is declared dead and the session fails closed: a paused
+/// request must never wait forever, and must never be waved through.
+const INTERCEPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Slack over the dwell duration for the whole session (setup,
+/// navigation, collection), each step also individually bounded.
+const SESSION_SLACK: Duration = Duration::from_secs(180);
 
 /// Interval between active-interaction passes.
 const INTERACTION_STEP: Duration = Duration::from_millis(1500);
@@ -153,9 +220,19 @@ fn describe_script(index: usize) -> String {
   const defaultType = el.tagName === 'BUTTON' ? 'submit' : 'button';
   const submits = !!form && (el.getAttribute('type') || defaultType).toLowerCase() === 'submit';
   const anchor = el.closest('a');
+  const icon = el.querySelector('svg title, img, use');
+  const iconText = icon ? [icon.textContent, icon.getAttribute && icon.getAttribute('alt'),
+    icon.getAttribute && (icon.getAttribute('href') || icon.getAttribute('xlink:href'))]
+    .filter(Boolean).join(' ') : '';
+  const describedBy = el.getAttribute('aria-describedby');
+  const describedText = describedBy ? describedBy.split(/\s+/)
+    .map(id => {{ const n = document.getElementById(id); return n ? n.textContent : ''; }})
+    .join(' ') : '';
   const text = [el.id, el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className,
     el.getAttribute('name'), el.getAttribute('value'), el.getAttribute('title'),
     el.getAttribute('aria-label'), el.getAttribute('onclick'), el.getAttribute('formaction'),
+    el.getAttribute('data-action'), el.getAttribute('data-testid'), el.getAttribute('data-test'),
+    iconText, describedText,
     el.textContent, anchor && anchor.getAttribute('href'), form && form.getAttribute('action')]
     .filter(Boolean).join(' ');
   const label = (el.id && ('#' + el.id)) || el.getAttribute('aria-label')
@@ -307,286 +384,6 @@ pub async fn run_dynamic(
             .await?
             .findings,
     )
-}
-
-/// Run dynamic capture with refusal evidence. Use this API when interpreting
-/// coverage: policy-refused intents are recorded separately from endpoints.
-/// `ObserveOnly` disables driven interactions and unsafe HTTP methods; it cannot
-/// guarantee an application has no side effects on GET or through page scripts.
-pub async fn run_dynamic_with_report(
-    pool: &BrowserPool,
-    profile: &BrowserProfile,
-    url: &str,
-    duration: Duration,
-    session: SessionId,
-    cancel: CancellationToken,
-) -> Result<DynamicRunReport> {
-    let scope = profile.scope.clone().unwrap_or_else(|| {
-        Scope::host_of(url)
-            .map_or_else(Scope::default, |host| Scope::new(vec![host.into()], vec![]))
-    });
-    if !browser_request_allowed(&scope, url) {
-        return Err(webrev_core::WebrevError::Config(format!(
-            "dynamic seed out of scope: {url}"
-        )));
-    }
-    let mut browser = pool.acquire_with_scope(profile, &scope).await?;
-    // Reused profiles can have browser-background denials from the previous dwell.
-    // Keep this report scoped to the current capture window.
-    let _ = browser.take_refusals();
-    let page = browser.new_page("about:blank").await?;
-
-    let result = async {
-        // Fetch interception pauses every request before network I/O, including
-        // redirects, scripts, images and XHR. WebSocket handshakes bypass CDP
-        // Fetch interception and are enforced separately by the scoped egress proxy.
-        let mut paused = page
-            .event_listener::<EventRequestPaused>()
-            .await
-            .map_err(browser_err)?;
-        let intercept_page = page.clone();
-        let intercept_scope = scope.clone();
-        let refusals = Arc::new(Mutex::new(RefusalLog::default()));
-        let captured_refusals = Arc::clone(&refusals);
-        let interaction_policy = profile.interaction_policy;
-        let interceptor = tokio::spawn(async move {
-            while let Some(event) = paused.next().await {
-                let refusal = request_refusal(
-                    browser_request_allowed(&intercept_scope, &event.request.url),
-                    interaction_policy,
-                    &event.request.method,
-                );
-                if let Some(reason) = refusal {
-                    if let Ok(mut captured) = captured_refusals.lock() {
-                        captured.record(&event.request.url, &event.request.method, reason);
-                    }
-                }
-                let result = if refusal.is_none() {
-                    intercept_page
-                        .execute(ContinueRequestParams::new(event.request_id.clone()))
-                        .await
-                        .map(|_| ())
-                } else {
-                    intercept_page
-                        .execute(FailRequestParams::new(
-                            event.request_id.clone(),
-                            ErrorReason::BlockedByClient,
-                        ))
-                        .await
-                        .map(|_| ())
-                };
-                if result.is_err() {
-                    break;
-                }
-            }
-        });
-        let interceptor = AbortOnDrop(interceptor);
-
-        page.evaluate_on_new_document(profile.init_script())
-            .await
-            .map_err(browser_err)?;
-        page.evaluate_on_new_document(hooks::INSTALL_HOOKS.to_owned())
-            .await
-            .map_err(browser_err)?;
-
-        page.execute(SetTimezoneOverrideParams::new(profile.timezone.clone()))
-            .await
-            .map_err(browser_err)?;
-        if let Some((latitude, longitude)) = profile.geolocation {
-            let geo = SetGeolocationOverrideParams::builder()
-                .latitude(latitude)
-                .longitude(longitude)
-                .accuracy(10.0)
-                .build();
-            page.execute(geo).await.map_err(browser_err)?;
-        }
-        page.execute(EnableParams::default())
-            .await
-            .map_err(browser_err)?;
-
-        // Authenticated context: apply cookies/headers/bearer to every request.
-        if !profile.auth.is_empty() {
-            let mut map = serde_json::Map::new();
-            for (name, value) in profile.auth.effective_headers() {
-                map.insert(name, serde_json::Value::String(value));
-            }
-            let headers = Headers::new(serde_json::Value::Object(map));
-            page.execute(SetExtraHttpHeadersParams::new(headers))
-                .await
-                .map_err(browser_err)?;
-        }
-
-        let capture = NetworkCapture::start(&page, &cancel).await?;
-
-        with_timeout(&cancel, page.goto(url)).await?;
-
-        // Active dwell: repeatedly scroll and click not-yet-examined clickable
-        // elements, attributing each click to the UI element that caused it
-        // (see `CLICK_ATTRIBUTED_SCRIPT`), until the deadline or cancellation.
-        // Every examined element is marked `data-webrev-seen` (clicked or
-        // refused alike) so each pass makes fresh progress through the page's
-        // controls instead of repeatedly re-examining the first
-        // `MAX_CLICKS_PER_PASS` while later ones are never reached.
-        let deadline = Instant::now() + duration;
-        let mut refused_interactions: Vec<RefusedInteraction> = Vec::new();
-        let mut refused_interaction_count = 0usize;
-        let mut refused_seen: BTreeSet<(String, String)> = BTreeSet::new();
-        while Instant::now() < deadline && !cancel.is_cancelled() {
-            let count: usize = if profile.interaction_policy == InteractionPolicy::Explore {
-                with_timeout(&cancel, page.evaluate(count_interactive_script()))
-                    .await
-                    .ok()
-                    .and_then(|v| v.into_value().ok())
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            let clicks = count.min(MAX_CLICKS_PER_PASS);
-            for _ in 0..clicks {
-                if cancel.is_cancelled() || Instant::now() >= deadline {
-                    break;
-                }
-                // Decide before clicking: destructive-looking controls and
-                // non-GET form submits are recorded, never clicked. Index 0:
-                // marking each examined element `data-webrev-seen` drops it
-                // from the live NodeList, so the next not-yet-examined
-                // element is always back at index 0.
-                let described: Option<ControlDescription> =
-                    with_timeout(&cancel, page.evaluate(describe_script(0)))
-                        .await
-                        .ok()
-                        .and_then(|v| v.into_value::<String>().ok())
-                        .and_then(|json| serde_json::from_str(&json).ok());
-                let Some(control) = described else {
-                    // Cannot inspect the control: do not click blind.
-                    continue;
-                };
-                if let Some(reason) = interaction_refusal(&control.text, control.form) {
-                    let _ = with_timeout(&cancel, page.evaluate(MARK_PENDING_SEEN_SCRIPT)).await;
-                    let key = (control.label.clone(), reason.clone());
-                    if refused_seen.insert(key) {
-                        refused_interaction_count += 1;
-                        if refused_interactions.len() < MAX_REFUSED_INTERACTIONS {
-                            refused_interactions.push(RefusedInteraction {
-                                label: control.label.chars().take(60).collect(),
-                                reason,
-                            });
-                        }
-                    }
-                    continue;
-                }
-                let _ = with_timeout(&cancel, page.evaluate(CLICK_ATTRIBUTED_SCRIPT)).await;
-                tokio::select! {
-                    () = cancel.cancelled() => break,
-                    () = tokio::time::sleep(CLICK_SETTLE) => {},
-                }
-                let _ = with_timeout(&cancel, page.evaluate(CLEAR_TRIGGER_SCRIPT)).await;
-            }
-
-            // Same pass, a second not-yet-examined-element budget: <select>
-            // dropdowns, which aren't "clicked" (see `SELECT_SELECTOR`).
-            let select_count: usize = if profile.interaction_policy == InteractionPolicy::Explore {
-                with_timeout(&cancel, page.evaluate(count_selects_script()))
-                    .await
-                    .ok()
-                    .and_then(|v| v.into_value().ok())
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            let selects = select_count.min(MAX_CLICKS_PER_PASS);
-            for _ in 0..selects {
-                if cancel.is_cancelled() || Instant::now() >= deadline {
-                    break;
-                }
-                let described: Option<SelectDescription> =
-                    with_timeout(&cancel, page.evaluate(describe_select_script(0)))
-                        .await
-                        .ok()
-                        .and_then(|v| v.into_value::<String>().ok())
-                        .and_then(|json| serde_json::from_str(&json).ok());
-                let Some(select) = described else {
-                    continue;
-                };
-                // The select's own identity (id/name/aria-label) is refused
-                // outright, same as a click target, regardless of its options.
-                if let Some(reason) = interaction_refusal(&select.self_text, false) {
-                    let _ = with_timeout(&cancel, page.evaluate(MARK_PENDING_SEEN_SCRIPT)).await;
-                    let key = (select.label.clone(), reason.clone());
-                    if refused_seen.insert(key) {
-                        refused_interaction_count += 1;
-                        if refused_interactions.len() < MAX_REFUSED_INTERACTIONS {
-                            refused_interactions.push(RefusedInteraction {
-                                label: select.label.chars().take(60).collect(),
-                                reason,
-                            });
-                        }
-                    }
-                    continue;
-                }
-                // Pick the first option that both changes something (not
-                // already selected) and isn't destructive-looking on its own
-                // terms; a select with no such option (e.g. its only other
-                // option reads "Delete all") is left untouched.
-                let choice = select
-                    .options
-                    .iter()
-                    .find(|option| !option.selected && destructive_keyword(&option.text).is_none());
-                let Some(option) = choice else {
-                    let _ = with_timeout(&cancel, page.evaluate(MARK_PENDING_SEEN_SCRIPT)).await;
-                    continue;
-                };
-                let _ = with_timeout(
-                    &cancel,
-                    page.evaluate(select_change_attributed_script(option.index)),
-                )
-                .await;
-                tokio::select! {
-                    () = cancel.cancelled() => break,
-                    () = tokio::time::sleep(CLICK_SETTLE) => {},
-                }
-                let _ = with_timeout(&cancel, page.evaluate(CLEAR_TRIGGER_SCRIPT)).await;
-            }
-
-            tokio::select! {
-                () = cancel.cancelled() => break,
-                () = tokio::time::sleep(INTERACTION_STEP) => {},
-            }
-        }
-
-        // Read back the hook log, then stop capturing.
-        let raw: String = with_timeout(&cancel, page.evaluate(hooks::COLLECT_HOOKS))
-            .await?
-            .into_value()
-            .map_err(browser_err)?;
-        interceptor.abort();
-        let findings = capture.findings(&raw, url, &scope, session, interaction_policy);
-
-        let mut captured = refusals
-            .lock()
-            .map(|captured| captured.clone())
-            .unwrap_or_default();
-        captured.merge(browser.take_refusals());
-        Ok(DynamicRunReport {
-            findings,
-            refused_requests: captured.requests,
-            refused_request_count: captured.count,
-            refused_interactions,
-            refused_interaction_count,
-        })
-    }
-    .await;
-    // Cleanup uses a fresh token so mission cancellation cannot skip tab closure.
-    // A failed close discards the browser rather than returning an active page
-    // to the reusable pool.
-    let closed = with_timeout(&CancellationToken::new(), page.close()).await;
-    if closed.is_err() {
-        browser.discard();
-    }
-    match result {
-        Err(error) => Err(error),
-        Ok(report) => closed.map(|()| report),
-    }
 }
 
 #[cfg(test)]

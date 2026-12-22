@@ -20,7 +20,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{sync::mpsc, time::MissedTickBehavior};
+use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use webrev_core::MissionProfile;
 use webrev_extract::ExtractorRegistry;
@@ -37,13 +37,22 @@ pub struct TuiOptions {
     /// Mask credentials in the exported report (the default); detected secret
     /// plaintext is kept either way.
     pub redact_report: bool,
+    /// Opt in to driven browser exploration in an authenticated session.
+    /// Without it the dynamic pass is observation-only when credentials
+    /// are attached (the `BrowserProfile` default).
+    pub explore: bool,
+    /// DOM Invader choice: explicit on/off, or `None` for the
+    /// policy-derived default (on in `Explore`, off in `ObserveOnly`).
+    pub dom_invader: Option<bool>,
+    /// Dynamic dwell time per seed, in seconds.
+    pub duration_secs: u64,
 }
 
 /// Launch the TUI: set up the terminal, run the event loop, and restore the
 /// terminal afterwards (even on error).
 pub async fn run(options: TuiOptions) -> anyhow::Result<()> {
     let storage: Arc<dyn Storage> = Arc::new(InMemoryStorage::new());
-    storage.create_session(&options.profile.mission).await?;
+    storage.create_session(&options.profile.mission)?;
 
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, options, storage).await;
@@ -65,10 +74,13 @@ async fn event_loop(
         cancel: CancellationToken::new(),
         report_path: options.report_path,
         redact_report: options.redact_report,
+        explore: options.explore,
+        dom_invader: options.dom_invader,
+        duration_secs: options.duration_secs,
     };
 
     let mut app = App::new(mission.name.clone(), mission.scope.clone());
-    let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiEvent>();
+    let (ui_tx, mut ui_rx) = crate::events::ui_channel();
     // Async terminal input — the idiomatic ratatui pattern, no blocking thread.
     let mut term_events = EventStream::new();
 

@@ -1,5 +1,4 @@
 // crates/webrev-extract/src/lib.rs
-#![warn(clippy::all, clippy::pedantic)]
 // Justification: extractors are leaf functions with no fallible public surface
 // worth documenting per-call, and `ExtractInput`/`ExtractorRegistry` echo the
 // module name only through the public re-exports, which read clearly.
@@ -16,10 +15,10 @@
 
 pub mod extractors;
 mod js_parse;
-pub mod registry;
-pub mod timing;
-pub mod traits;
+pub(crate) mod registry;
+pub(crate) mod timing;
+pub(crate) mod traits;
 
-pub use registry::ExtractorRegistry;
+pub use registry::{BatchCollector, BatchOutcome, ExtractionOutcome, ExtractorRegistry};
 pub use timing::{ExtractorTiming, ExtractorTimings};
 pub use traits::{ContentKind, ExtractInput, Extractor};

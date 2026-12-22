@@ -24,8 +24,8 @@ fn pinned_external_hardcoded_secret_presence() {
         families.insert(field("family").to_owned());
         assert_eq!(field("detector"), "secrets");
         assert_eq!(case["independent_label_review"], false);
-        assert!(!field("provenance").is_empty());
-        assert!(!field("rationale").is_empty());
+        assert_ne!(field("provenance"), "");
+        assert_ne!(field("rationale"), "");
         assert_eq!(field("sha256").len(), 64);
         let path = Path::new(field("path"));
         assert!(path

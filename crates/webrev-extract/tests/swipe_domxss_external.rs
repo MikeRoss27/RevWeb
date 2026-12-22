@@ -14,10 +14,7 @@ struct Counts {
     inconclusive: usize,
 }
 
-#[test]
-fn pinned_swipe_dom_xss_diagnostic() {
-    let root =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/external-candidates/swipe-v1");
+fn load_pinned_swipe(root: &Path) -> (String, BTreeMap<String, u64>) {
     let manifest =
         std::fs::read_to_string(root.join("cases.jsonl")).expect("read SWIPE fixture manifest");
     let inventory: Value = serde_json::from_str(
@@ -45,9 +42,77 @@ fn pinned_swipe_dom_xss_diagnostic() {
         32,
         "update pinned inventory deliberately"
     );
+    (manifest, inventory_files)
+}
+
+fn swipe_flow_findings(
+    case: &Value,
+    id: &str,
+    root: &Path,
+    inventory_files: &BTreeMap<String, u64>,
+    registry: &ExtractorRegistry,
+    used_files: &mut BTreeSet<String>,
+) -> Vec<String> {
+    let files = case
+        .get("files")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("missing files array at {id}"));
+    assert!(!files.is_empty(), "empty file list at {id}");
+    let mut flow_findings = Vec::new();
+    for file in files {
+        let relative = file
+            .as_str()
+            .unwrap_or_else(|| panic!("non-string file path at {id}"));
+        let path = Path::new(relative);
+        assert!(
+            path.components()
+                .all(|part| matches!(part, Component::Normal(_))),
+            "unsafe corpus path at {id}: {relative}"
+        );
+        used_files.insert(relative.to_owned());
+        let expected_bytes = inventory_files
+            .get(relative)
+            .unwrap_or_else(|| panic!("file missing from inventory at {id}: {relative}"));
+        let body = std::fs::read_to_string(root.join("files").join(path))
+            .unwrap_or_else(|error| panic!("read {relative} for {id}: {error}"));
+        assert_eq!(
+            body.len() as u64,
+            *expected_bytes,
+            "pinned source byte length changed at {relative}"
+        );
+        let kind = match path.extension().and_then(|ext| ext.to_str()) {
+            Some("html") => ContentKind::Html,
+            Some("js") => ContentKind::JavaScript,
+            other => panic!("unsupported file extension {other:?} in {id}"),
+        };
+        let input = ExtractInput::new(
+            SessionId::new(),
+            Some(format!("fixture://swipe-v1/{relative}")),
+            kind,
+            &body,
+        );
+        flow_findings.extend(
+            registry
+                .run(&input)
+                .into_iter()
+                .filter(|finding| finding.value.starts_with("DOM XSS:"))
+                .map(|finding| finding.value),
+        );
+    }
+    flow_findings
+}
+
+#[test]
+fn pinned_swipe_dom_xss_diagnostic() {
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/external-candidates/swipe-v1");
+    let (manifest, inventory_files) = load_pinned_swipe(&root);
     // Improvements on these positives are allowed. Every other adjudicated
     // case must retain its own result; aggregate counts could hide a swap.
-    let known_misses = BTreeSet::from(["swipe-simpleDOMXSS1-index", "swipe-testFields3-index"]);
+    // `swipe-testFields3-index` was removed from this set on
+    // 2026-12-16: it is detected (TP15/FN1), already at the
+    // pre-PR3 baseline, so the floor now pins it.
+    let known_misses = BTreeSet::from(["swipe-simpleDOMXSS1-index"]);
     let registry = ExtractorRegistry::with_defaults();
     let mut ids = BTreeSet::new();
     let mut used_files = BTreeSet::new();
@@ -82,52 +147,14 @@ fn pinned_swipe_dom_xss_diagnostic() {
         );
         assert!(!field("rationale").is_empty(), "missing rationale at {id}");
 
-        let files = case
-            .get("files")
-            .and_then(Value::as_array)
-            .unwrap_or_else(|| panic!("missing files array at {id}"));
-        assert!(!files.is_empty(), "empty file list at {id}");
-        let mut flow_findings = Vec::new();
-        for file in files {
-            let relative = file
-                .as_str()
-                .unwrap_or_else(|| panic!("non-string file path at {id}"));
-            let path = Path::new(relative);
-            assert!(
-                path.components()
-                    .all(|part| matches!(part, Component::Normal(_))),
-                "unsafe corpus path at {id}: {relative}"
-            );
-            used_files.insert(relative.to_owned());
-            let expected_bytes = inventory_files
-                .get(relative)
-                .unwrap_or_else(|| panic!("file missing from inventory at {id}: {relative}"));
-            let body = std::fs::read_to_string(root.join("files").join(path))
-                .unwrap_or_else(|error| panic!("read {relative} for {id}: {error}"));
-            assert_eq!(
-                body.len() as u64,
-                *expected_bytes,
-                "pinned source byte length changed at {relative}"
-            );
-            let kind = match path.extension().and_then(|ext| ext.to_str()) {
-                Some("html") => ContentKind::Html,
-                Some("js") => ContentKind::JavaScript,
-                other => panic!("unsupported file extension {other:?} in {id}"),
-            };
-            let input = ExtractInput::new(
-                SessionId::new(),
-                Some(format!("fixture://swipe-v1/{relative}")),
-                kind,
-                &body,
-            );
-            flow_findings.extend(
-                registry
-                    .run(&input)
-                    .into_iter()
-                    .filter(|finding| finding.value.starts_with("DOM XSS:"))
-                    .map(|finding| finding.value),
-            );
-        }
+        let flow_findings = swipe_flow_findings(
+            &case,
+            id,
+            &root,
+            &inventory_files,
+            &registry,
+            &mut used_files,
+        );
         let detected = !flow_findings.is_empty();
         if (label == "positive" && !detected) || (label == "negative" && detected) {
             eprintln!("SWIPE mismatch {id}: label={label}, findings={flow_findings:?}");
@@ -153,29 +180,49 @@ fn pinned_swipe_dom_xss_diagnostic() {
         total += 1;
     }
 
+    assert_swipe_totals(
+        &counts,
+        total,
+        &known_misses,
+        &ids,
+        &used_files,
+        &inventory_files,
+        &regressions,
+    );
+}
+
+fn assert_swipe_totals(
+    counts: &Counts,
+    total: usize,
+    known_misses: &BTreeSet<&str>,
+    ids: &BTreeSet<String>,
+    used_files: &BTreeSet<String>,
+    inventory_files: &BTreeMap<String, u64>,
+    regressions: &[String],
+) {
     assert_eq!(total, 30, "update SWIPE candidate README when cases change");
     assert_eq!(counts.tp + counts.fn_, 16, "positive label count changed");
     assert_eq!(counts.fp + counts.tn, 13, "negative label count changed");
     assert_eq!(counts.inconclusive, 1, "inconclusive label count changed");
     assert!(known_misses.iter().all(|id| ids.contains(*id)));
     assert_eq!(
-        used_files,
-        inventory_files.keys().cloned().collect(),
+        *used_files,
+        inventory_files.keys().cloned().collect::<BTreeSet<_>>(),
         "manifest must exercise every inventoried source file"
     );
     let mut by_label = BTreeMap::new();
     by_label.insert("positive", (counts.tp, counts.fn_));
     by_label.insert("negative", (counts.fp, counts.tn));
     eprintln!(
-        "SWIPE DOM-XSS candidate: cases={total}, TP={} FP={} FN={} TN={} inconclusive={}, positive={:?}, negative={:?}",
-        counts.tp,
-        counts.fp,
-        counts.fn_,
-        counts.tn,
-        counts.inconclusive,
-        by_label["positive"],
-        by_label["negative"]
-    );
+    "SWIPE DOM-XSS candidate: cases={total}, TP={} FP={} FN={} TN={} inconclusive={}, positive={:?}, negative={:?}",
+    counts.tp,
+    counts.fp,
+    counts.fn_,
+    counts.tn,
+    counts.inconclusive,
+    by_label["positive"],
+    by_label["negative"]
+);
     assert!(
         regressions.is_empty(),
         "SWIPE per-case regressions (known gaps are tolerated):\n{}",

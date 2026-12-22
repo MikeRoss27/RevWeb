@@ -178,8 +178,15 @@ pub struct OpsecConfig {
     /// crawled page can legitimately be a multi-megabyte bundle).
     #[serde(default = "default_crawl_max_body_bytes")]
     pub max_body_bytes: usize,
-    /// Authentication material applied to in-scope requests.
+    /// Authentication material, sent only to `auth_origins`.
     pub auth: AuthConfig,
+    /// Exact origins (scheme+host+port) the operator seeded, hence the only
+    /// origins `auth` may be sent to. Empty means credentials are sent
+    /// nowhere (fail-closed) unless a stage can derive the origins from the
+    /// mission seeds. Sibling subdomains and scheme downgrades inside scope
+    /// never receive auth; seed that origin explicitly to authorize it.
+    #[serde(default)]
+    pub auth_origins: Vec<String>,
     #[serde(default)]
     pub active: ActiveLimits,
     /// How the fetch stage orders the crawl frontier. Defaults to `Bfs`, so
@@ -187,6 +194,31 @@ pub struct OpsecConfig {
     /// field deserializes to the same behavior it always had.
     #[serde(default)]
     pub crawler_strategy: CrawlerStrategy,
+    /// Opt-in (TECH-8): also fetch the well-known files of each seed
+    /// origin (`/robots.txt`, `/sitemap.xml`,
+    /// `/.well-known/security.txt`, `/manifest.json`). Off by default:
+    /// these are four extra requests per origin that many engagements
+    /// do not want in their traffic profile, and `robots.txt` /
+    /// `sitemap.xml` are already reachable as ordinary links when a
+    /// site references them. When on, they share the normal scope,
+    /// auth-origin and `max_pages` budget rules — no separate lane.
+    #[serde(default)]
+    pub known_files: bool,
+    /// Maximum JS-asset chain depth (TECH-8): a script referenced by a
+    /// page is depth 1, a chunk that script references (dynamic
+    /// `import()`, a bundle-manifest string, …) is depth 2, and so
+    /// on. Bounded separately from `max_depth` (which gates
+    /// navigation links) so a chunk graph cannot explode the crawl;
+    /// the `max_pages` attempt budget still applies on top.
+    #[serde(default = "default_max_asset_depth")]
+    pub max_asset_depth: usize,
+}
+
+/// Three asset levels cover page → entry bundle → lazy chunk → its
+/// sub-chunk, the shape real bundlers emit, without following an
+/// unbounded chunk graph.
+fn default_max_asset_depth() -> usize {
+    3
 }
 
 /// 20 MiB: generous enough for a real-world minified SPA bundle with an
@@ -208,8 +240,11 @@ impl Default for OpsecConfig {
             max_pages: 50,
             max_depth: 2,
             auth: AuthConfig::default(),
+            auth_origins: Vec::new(),
             active: ActiveLimits::default(),
             crawler_strategy: CrawlerStrategy::default(),
+            known_files: false,
+            max_asset_depth: default_max_asset_depth(),
         }
     }
 }

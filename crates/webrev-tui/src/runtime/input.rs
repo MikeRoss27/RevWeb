@@ -4,7 +4,6 @@ use crate::{
     app::{App, UiEvent},
     events::Action,
 };
-use tokio::sync::mpsc::UnboundedSender;
 
 /// While the filter line is open, keys edit the filter string instead of
 /// triggering actions. Enter confirms (keeps the filter), Esc cancels (clears),
@@ -37,7 +36,7 @@ pub(super) fn handle_confirm_key(
     key: crossterm::event::KeyEvent,
     app: &mut App,
     controller: &Controller,
-    ui_tx: &UnboundedSender<UiEvent>,
+    ui_tx: &crate::events::UiSender,
 ) {
     use crossterm::event::{KeyCode, KeyModifiers};
     let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
@@ -58,7 +57,7 @@ pub(super) fn handle_action(
     action: Action,
     app: &mut App,
     controller: &Controller,
-    ui_tx: &UnboundedSender<UiEvent>,
+    ui_tx: &crate::events::UiSender,
 ) {
     // Only an immediate second `r` confirms overwriting an existing report.
     let overwrite_confirmed = std::mem::take(&mut app.overwrite_pending);

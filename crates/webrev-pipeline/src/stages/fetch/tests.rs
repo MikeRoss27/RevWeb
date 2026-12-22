@@ -1,4 +1,4 @@
-use super::discovery::resolve_url;
+use super::discovery::{capture_group1, resolve_url};
 use super::request::{is_wasm_response, parse_retry_after, read_bounded, MAX_RETRY_AFTER};
 use super::*;
 use std::time::Duration;
@@ -75,6 +75,7 @@ fn enqueue_respects_scope_and_visited() {
         "https://ex.com/base",
         &hrefs,
         1,
+        0,
         scheduler::ResourceHint::Link,
     );
     let mut urls = Vec::new();
@@ -167,10 +168,16 @@ async fn fetch_with_retry_truncates_instead_of_erroring() {
     let scope = Scope::new(vec!["127.0.0.1".into()], vec![]);
     let client =
         super::request::build_client(&webrev_core::OpsecConfig::default(), &scope).unwrap();
-    let (_, _, text, _, _) =
-        super::request::fetch_with_retry(&client, &format!("http://127.0.0.1:{port}/big"), 100)
-            .await
-            .unwrap();
+    let (_, _, text, _, _) = super::request::fetch_with_retry(
+        &client,
+        &format!("http://127.0.0.1:{port}/big"),
+        100,
+        &scope,
+        &super::request::FetchAuth::default(),
+        &tokio_util::sync::CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     assert_eq!(text.len(), 100);
     server.join().unwrap();
 }
@@ -234,4 +241,81 @@ fn discovers_manifest_link_and_sw_registration() {
         <script>navigator.serviceWorker.register('/sw.js');</script>"#;
     assert_eq!(capture_group1(&manifest_re, html), vec!["/manifest.json"]);
     assert_eq!(capture_group1(&sw_re, html), vec!["/sw.js"]);
+}
+
+/// One-shot HTTP server recording the request head it received.
+fn recording_server(response: String) -> (u16, std::thread::JoinHandle<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..n]);
+            if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        stream.write_all(response.as_bytes()).unwrap();
+        String::from_utf8_lossy(&request).into_owned()
+    });
+    (port, server)
+}
+
+fn authed_opsec(seed: &str) -> webrev_core::OpsecConfig {
+    webrev_core::OpsecConfig {
+        auth: webrev_core::AuthConfig {
+            bearer: Some("seed-origin-token".into()),
+            ..webrev_core::AuthConfig::default()
+        },
+        auth_origins: webrev_core::auth_origins_from_seeds(&[seed.to_owned()]),
+        ..webrev_core::OpsecConfig::default()
+    }
+}
+
+mod auth;
+mod stage;
+
+/// Build a fetch-stage context against `seeds` with a hard page budget.
+fn fetch_ctx(
+    seeds: Vec<String>,
+    max_pages: usize,
+    cancel: tokio_util::sync::CancellationToken,
+) -> StageContext {
+    StageContext::new(
+        std::sync::Arc::new(webrev_core::Mission::new(
+            "fetch-test",
+            Scope::new(vec!["127.0.0.1".into()], vec![]),
+            seeds,
+        )),
+        std::sync::Arc::new(webrev_core::OpsecConfig {
+            max_pages,
+            max_depth: 2,
+            max_concurrency: 1,
+            delay_min_ms: 0,
+            delay_max_ms: 0,
+            ..webrev_core::OpsecConfig::default()
+        }),
+        std::sync::Arc::new(webrev_extract::ExtractorRegistry::new()),
+        std::sync::Arc::new(webrev_storage::InMemoryStorage::new()),
+        cancel,
+    )
+}
+
+async fn run_fetch_stage(ctx: StageContext) -> (webrev_core::Result<()>, Vec<String>) {
+    let (_, input) = crate::stage::item_channel();
+    let (out, mut rx) = crate::stage::item_channel();
+    let (events, _) = tokio::sync::broadcast::channel(16);
+    let result = FetchStage::new().run(ctx, input, out, events).await;
+    let mut urls = Vec::new();
+    while let Some(PipelineItem::Content { url: Some(url), .. }) = rx.recv().await {
+        urls.push(url);
+    }
+    (result, urls)
 }

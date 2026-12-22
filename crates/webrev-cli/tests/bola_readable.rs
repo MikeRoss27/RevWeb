@@ -150,6 +150,8 @@ fn run_bola(dir: &Path, extra: &[&str]) -> Output {
             "a-auth.json",
             "--b-auth",
             "b-auth.json",
+            "--scope",
+            "127.0.0.1",
             "--output",
             "-",
             "--max-requests",

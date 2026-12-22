@@ -1,5 +1,4 @@
 // crates/webrev-storage/src/lib.rs
-#![warn(clippy::all, clippy::pedantic)]
 // Justification: the `Storage` port's fallible methods document their contract
 // on the trait itself rather than per-impl, and `InMemoryStorage`
 // echo the module name only through the public re-exports.
@@ -9,9 +8,9 @@
 //! [`InMemoryStorage`] holds findings and endpoints until exit. Reports are
 //! exported explicitly by the application; this crate never writes to disk.
 
-pub mod backends;
+pub(crate) mod backends;
 pub mod fingerprint;
-pub mod port;
+pub(crate) mod port;
 
 pub use backends::memory::InMemoryStorage;
 pub use fingerprint::{compare_targets, CorrelationTier, TargetFingerprint, TargetMatch};

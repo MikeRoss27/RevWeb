@@ -1,5 +1,4 @@
 // crates/webrev-pipeline/src/lib.rs
-#![warn(clippy::all, clippy::pedantic)]
 // Justification: stage `run` methods document their contract on the `Stage`
 // trait; the pipeline types read clearly through the re-exports below; and the
 // engine's two `expect`s guard structural invariants (channel count) that
@@ -20,9 +19,9 @@
 //! published on a `broadcast` channel the TUI subscribes to.
 
 pub mod active;
-pub mod engine;
-pub mod events;
-pub mod stage;
+pub(crate) mod engine;
+pub(crate) mod events;
+pub(crate) mod stage;
 pub mod stages;
 
 pub use active::{active_targets, bola_candidates, run_active_scan, run_bola_scan, BolaCandidate};
@@ -32,7 +31,7 @@ pub use active::{
 };
 pub use engine::{PipelineBuilder, PipelineSummary};
 pub use events::PipelineEvent;
-pub use stage::{PipelineItem, Stage, StageContext};
+pub use stage::{ItemReceiver, ItemSender, PipelineItem, Stage, StageContext};
 
 mod dns;
 mod targets;

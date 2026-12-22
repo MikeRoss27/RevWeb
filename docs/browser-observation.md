@@ -1,10 +1,16 @@
 # Browser observation controls
 
-Browser-driven investigation keeps its historical default: Webrev scrolls and
-clicks buttons / role-button elements and captures scoped application requests.
-Those actions can change state, including with authenticated sessions.
+Browser-driven investigation scrolls and clicks buttons / role-button
+elements and captures scoped application requests. Those actions can change
+state, so **with credentials attached the default is now restricted
+observation** (no driven clicks, non-GET/HEAD/OPTIONS refused); pass
+`--explore` to opt back into driven exploration in an authenticated
+session. Unauthenticated passes keep exploring by default. The same applies
+to the `bola`/`ws-replay` capture pass, which is authenticated by
+construction and therefore observation-only unless `--explore` is given —
+capture may report less surface without it.
 
-For `dynamic` and `scan --dynamic`, opt into restricted observation:
+For `dynamic` and `scan --dynamic`, restricted observation is:
 
 ```sh
 webrev dynamic --seed http://127.0.0.1:8080/ --observation-only
@@ -68,13 +74,49 @@ non-destructivity on arbitrary applications.
 
 `Explore` clicks at most 10 `button`/`[role=button]` elements per pass. Before each
 click the driver reads the control's id, class, name, value, title, aria-label,
-`onclick`, enclosing link and form action, and refuses it when a whole token matches
-a state-changing word (delete, remove, logout/sign out, pay, checkout, purchase,
-cancel, reset, unsubscribe, ...) or when it would submit a non-GET form. A control
+`aria-describedby` text, `data-action`/`data-testid`, icon `alt`/SVG title/`use`
+href, `onclick`, enclosing link and form action, and refuses it when a whole token
+matches a state-changing word (delete, remove, logout/sign out, pay, checkout,
+purchase, cancel, reset, unsubscribe, and common equivalents in French, Spanish,
+Portuguese, German, Dutch and Italian; diacritics are folded) or when it would
+submit a non-GET form. In observation-only mode, popup and worker targets are
+closed on creation (counted as `closed_target_count` in the coverage evidence)
+because Fetch interception only covers the main page; in Explore mode they are
+left alone and bounded only by the scoped egress proxy. A control
 that cannot be inspected is not clicked. Refusals are kept in the coverage evidence
 (`refused_interactions`, `refused_interaction_count`; coverage stays
 `complete: false`). The word list is a heuristic: a mislabelled control, a script
 that mutates on load, or a handler reached by scrolling is not covered.
+
+## DOM Invader lite and bounded exploration (TECH-5/9)
+
+Sink hooks wrap the HTML/code/navigation setters and functions
+(`innerHTML`, `outerHTML`, `srcdoc`, `insertAdjacentHTML`,
+`document.write`, `eval`, `Function`, dangerous `setAttribute`,
+anchor `href`, script `src`) observation-only: they record only
+values carrying this run's random canary and always chain to the
+native implementation. After the click dwell, bounded probes inject
+the canary via the fragment (hashchange/popstate), a same-origin
+`postMessage`, web storage, text-like form fields (filled and
+`input`/`change` fired, **never submitted**; password/credential
+fields and destructive-looking or non-GET forms are skipped), and
+finally a query-parameter navigation. A canary observed in a sink
+becomes a `Confirmed` DOM-XSS finding (score 98, detector
+`dom-invader-lite`, canary identified by hash prefix only) that
+clusters with a static candidate for the same source family, sink
+and page. SPA states are fingerprinted structurally (URL path +
+bounded tag/id/class skeleton) and counted in the coverage evidence
+(`dom_invader.states_seen` / `states_deduped`).
+
+Defaults are fail-safe: DOM Invader is on only in `Explore`
+(unauthenticated by default). In observation-only — including every
+authenticated session without `--explore` — there is **no** active
+canary injection unless the operator passes `--dom-invader`;
+`--no-dom-invader` disables it everywhere. Limits: direct `eval`
+and `location` assignment are not hookable, a page can detect the
+wrappers, and a clean canary result does not prove the absence of
+DOM XSS. Coverage evidence records `dom_invader.enabled`,
+`probes_run`, `sink_hits`, `forms_filled` and dropped records.
 
 ## Confirmed WebSocket egress gap
 

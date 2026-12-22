@@ -138,11 +138,10 @@ impl SessionReport {
     /// so the most important rows lead the triage-oriented exports.
     fn ranked_findings(&self, opts: RenderOptions) -> Vec<&Finding> {
         let mut findings: Vec<&Finding> = self.kept_findings(opts).collect();
-        findings.sort_by(|a, b| {
-            b.severity()
-                .cmp(&a.severity())
-                .then(b.confidence.cmp(&a.confidence))
-        });
+        // Cached key: severity() is derived (and allocates for some
+        // kinds); computing it per comparison made sorting O(n log n)
+        // derivations. Stable sort keeps stored order within a tier.
+        findings.sort_by_cached_key(|f| std::cmp::Reverse((f.severity(), f.confidence)));
         findings
     }
 
@@ -272,13 +271,27 @@ impl SessionReport {
     }
 }
 
-/// Minimal RFC-4180 CSV quoting: wrap in quotes and double embedded quotes when
-/// the field contains a comma, quote, or newline.
+/// Minimal RFC-4180 CSV quoting, plus spreadsheet formula/DDE
+/// neutralization: a cell whose first non-space character is `=`, `@`, or a
+/// `+`/`-` that does not start a plain number is prefixed with `'` so
+/// Excel/Sheets render it as text instead of executing it. Finding values
+/// are target-controlled, so this is an output-injection boundary.
 fn csv_field(value: &str) -> String {
+    let trimmed = value.trim_start_matches([' ', '\t']);
+    let formula = match trimmed.chars().next() {
+        Some('=' | '@') => true,
+        Some('+' | '-') => trimmed[1..].trim().parse::<f64>().is_err(),
+        _ => value.starts_with(['\t', '\r']),
+    };
+    let value = if formula {
+        format!("'{value}")
+    } else {
+        value.to_owned()
+    };
     if value.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
-        value.to_owned()
+        value
     }
 }
 
@@ -414,6 +427,29 @@ mod tests {
         // Only the /api/v1 endpoint (medium) survives; the info-level param is cut.
         assert_eq!(out.lines().count(), 1);
         assert!(out.contains("x.test/api/v1/users"));
+    }
+
+    #[test]
+    fn csv_field_neutralizes_formula_and_dde_prefixes() {
+        for hostile in [
+            "=cmd|' /C calc'!A0",
+            "+2+2",
+            "-2+2",
+            "@SUM(1+1)",
+            "  =HYPERLINK(\"https://evil.example\")",
+            "\t=2+2",
+        ] {
+            let field = csv_field(hostile);
+            assert!(
+                field.starts_with('\'') || field.starts_with("\"'"),
+                "{hostile:?} -> {field:?}"
+            );
+        }
+        // Plain numbers and ordinary text are unchanged.
+        assert_eq!(csv_field("-42"), "-42");
+        assert_eq!(csv_field("+3.5"), "+3.5");
+        assert_eq!(csv_field("GET /api/users"), "GET /api/users");
+        assert_eq!(csv_field("a=b"), "a=b");
     }
 
     #[test]

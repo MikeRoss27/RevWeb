@@ -51,7 +51,11 @@ fn ratio(numerator: usize, denominator: usize) -> String {
     if denominator == 0 {
         "n/a".to_owned()
     } else {
-        format!("{:.3}", numerator as f64 / denominator as f64)
+        format!(
+            "{:.3}",
+            f64::from(u32::try_from(numerator).expect("corpus count fits u32"))
+                / f64::from(u32::try_from(denominator).expect("corpus count fits u32"))
+        )
     }
 }
 
@@ -201,7 +205,7 @@ fn wpt_metrics(sample: &str, description: &str, cases_per_label: usize) {
             "duplicate {}",
             case.source
         );
-        assert!(!case.rationale.is_empty());
+        assert_ne!(case.rationale, "");
         let input = ExtractInput::new(
             SessionId::new(),
             Some(format!("https://example.test/fetch/api/{}", case.source)),

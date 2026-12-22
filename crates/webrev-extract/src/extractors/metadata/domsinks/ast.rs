@@ -2,7 +2,7 @@
 //! Small swc AST helpers shared by the taint visitor and module linking.
 
 use swc_core::common::Spanned;
-use swc_core::ecma::ast::{AssignTarget, Expr, MemberExpr, MemberProp, Pat};
+use swc_core::ecma::ast::{AssignTarget, Expr, Lit, MemberExpr, MemberProp, OptChainBase, Pat};
 use swc_core::ecma::visit::{Visit, VisitWith};
 
 /// Build a dotted path for an identifier / plain member chain, e.g.
@@ -12,23 +12,48 @@ pub(super) fn member_path(expr: &Expr) -> Option<String> {
         Expr::Ident(id) => Some(id.sym.as_ref().to_owned()),
         Expr::Paren(p) => member_path(&p.expr),
         Expr::Member(m) => member_expr_path(m),
+        // `window?.location?.hash` is the same path as `window.location.hash`.
+        Expr::OptChain(chain) => match &*chain.base {
+            OptChainBase::Member(m) => member_expr_path(m),
+            OptChainBase::Call(_) => None,
+        },
+        Expr::TsAs(ts) => member_path(&ts.expr),
+        Expr::TsNonNull(ts) => member_path(&ts.expr),
+        Expr::TsTypeAssertion(ts) => member_path(&ts.expr),
+        Expr::TsSatisfies(ts) => member_path(&ts.expr),
         _ => None,
     }
 }
 
 pub(super) fn member_expr_path(m: &MemberExpr) -> Option<String> {
     let obj = member_path(&m.obj)?;
-    let MemberProp::Ident(prop) = &m.prop else {
-        return None;
-    };
-    Some(format!("{obj}.{}", prop.sym.as_ref()))
+    let prop = member_prop_name(m)?;
+    Some(format!("{obj}.{prop}"))
 }
 
+/// Property name of a member access: plain (`el.innerHTML`), computed with a
+/// string literal (`el['innerHTML']`), or computed with an interpolation-free
+/// template literal (`` el[`innerHTML`] ``). A computed access with any other
+/// key is genuinely dynamic and returns `None`.
 pub(super) fn member_prop_name(m: &MemberExpr) -> Option<String> {
-    if let MemberProp::Ident(prop) = &m.prop {
-        Some(prop.sym.as_ref().to_owned())
-    } else {
-        None
+    match &m.prop {
+        MemberProp::Ident(prop) => Some(prop.sym.as_ref().to_owned()),
+        MemberProp::Computed(computed) => match &*computed.expr {
+            Expr::Lit(Lit::Str(s)) => Some(s.value.to_string_lossy().into_owned()),
+            Expr::Tpl(tpl) if tpl.exprs.is_empty() => Some(
+                tpl.quasis
+                    .iter()
+                    .filter_map(|quasi| quasi.cooked.as_ref())
+                    .map(|cooked| cooked.to_string_lossy().into_owned())
+                    .collect(),
+            ),
+            Expr::Paren(p) => match &*p.expr {
+                Expr::Lit(Lit::Str(s)) => Some(s.value.to_string_lossy().into_owned()),
+                _ => None,
+            },
+            _ => None,
+        },
+        MemberProp::PrivateName(_) => None,
     }
 }
 

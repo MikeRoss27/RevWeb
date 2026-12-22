@@ -1,5 +1,8 @@
 # crates/webrev-cli/Cargo.toml
 [package]
+# Internal workspace crate: distributed as binaries via GitHub
+# releases, never published to crates.io (RUST-10).
+publish = false
 name = "webrev-cli"
 version.workspace = true
 edition.workspace = true
@@ -7,18 +10,29 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "webrev"
 path = "src/main.rs"
+
+[features]
+# ARCH-14/RUST-13: the TUI (ratatui) and the browser
+# (chromiumoxide) are opt-out. `--no-default-features` builds a
+# lean CLI; `tui`/`dynamic` then fail with a clear message.
+default = ["tui", "browser"]
+tui = ["dep:webrev-tui"]
+browser = ["dep:webrev-browser"]
 
 [dependencies]
 webrev-core.workspace = true
 webrev-extract.workspace = true
 webrev-storage.workspace = true
 webrev-pipeline.workspace = true
-webrev-browser.workspace = true
+webrev-browser = { workspace = true, optional = true }
 webrev-report.workspace = true
-webrev-tui.workspace = true
+webrev-tui = { workspace = true, optional = true }
 anyhow.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
