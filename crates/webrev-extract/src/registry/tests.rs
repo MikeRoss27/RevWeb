@@ -63,7 +63,7 @@ fn defaults_are_priority_ordered() {
     let names = reg.names();
     // Descending priority: js-ast (90), html (80), js-regex (70),
     // secret (65), sourcemap (60), tech (55), graphql (52), nextjs/nuxt (51),
-    // routes (50), params (48), config (47), manifest (45), buckets (44),
+    // routes (50), params (48), header-names/config (47), manifest (45), buckets (44),
     // jwt (43), dom-sinks (42), csp (41), ghost (40), wasm (39).
     assert_eq!(
         names,
@@ -79,6 +79,7 @@ fn defaults_are_priority_ordered() {
             "nuxt",
             "routes",
             "params",
+            "header-names",
             "config",
             "manifest",
             "buckets",

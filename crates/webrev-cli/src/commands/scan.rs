@@ -14,6 +14,9 @@ use webrev_report::{RenderOptions, ScopeFilter, SessionReport};
 use webrev_storage::{InMemoryStorage, Storage};
 
 pub async fn run(args: ScanAllArgs) -> anyhow::Result<()> {
+    if !args.active {
+        super::reject_header_mining_flags(&args.scan, "scan without --active")?;
+    }
     let fail_on = args.scan.fail_on;
     let (report, incomplete, interrupted) = run_scan(args).await?;
     super::scan_outcome(&report, fail_on, incomplete, interrupted)
@@ -107,7 +110,10 @@ async fn run_scan(args: ScanAllArgs) -> anyhow::Result<(SessionReport, Option<St
         note!("active scanning sends abnormal traffic: authorized targets only.");
         let captured = storage.findings_by_session(mission.id)?;
         let endpoints = webrev_pipeline::active_targets(&mission, &captured);
-        match super::active_scan::run_pass(&opsec, &mission, &endpoints, cancel.clone()).await {
+        let mining = super::active_scan::mining_input(&scan, &captured)?;
+        match super::active_scan::run_pass(&opsec, &mission, &endpoints, &mining, cancel.clone())
+            .await
+        {
             Ok(findings) => {
                 if let Some(reason) = super::no_requests_reason(&findings, "active") {
                     incomplete.push(reason);

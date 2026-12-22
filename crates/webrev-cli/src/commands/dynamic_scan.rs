@@ -65,6 +65,7 @@ pub(super) async fn run_pass_with_policy(
 
 #[cfg(feature = "browser")]
 pub async fn run(args: ScanArgs) -> anyhow::Result<()> {
+    super::reject_header_mining_flags(&args, "dynamic scan has no active pass")?;
     let (mission, opsec) = build_mission(&args)?;
     let storage = InMemoryStorage::new();
     storage.create_session(&mission)?;

@@ -46,6 +46,9 @@ sent to the target.
 | `--max-pages <N>` | `50` | Hard budget on literal GETs sent per crawl — retries, redirect hops and source-map fetches included, failures too (1–100000). |
 | `--max-body-bytes <N>` | `20971520` (20 MiB) | Decoded crawl response body limit per page; a larger response is truncated rather than read in full. |
 | `--max-active-requests <N>` | `200` | Total active HTTP requests, including controls and unsuccessful attempts. |
+| `--header-mining` | off | Opt-in: differential header mining in the active pass — statically extracted header names first, then the embedded curated core, one benign-canary GET per candidate inside `--max-active-requests`, 429 stops the origin. See [`wordlists.md`](wordlists.md). Authorized targets only. |
+| `--header-mining-max-candidates <N>` | `128` | Candidate cap per mined origin (1–5000); the shared active budget still applies. |
+| `--wordlist-headers-file <PATH>` | — | Operator local header wordlist (one name per line), tested after static names, before the core. Implies `--header-mining`. |
 | `--allow-timing-probes` | off | Opt-in: lets the active timing-injection check execute a sleep-shaped command on the target when a parameter is vulnerable. The one documented exception to "active probes never execute OS commands" — see [`security.md`](security.md). Authorized targets only. |
 | `--max-depth <N>` | `2` | Link-following depth from the seeds (0 = seeds only). |
 | `--known-files` | off | Also fetch each seed origin's well-known files (`/robots.txt`, `/sitemap.xml`, `/.well-known/security.txt`, `/manifest.json`) inside the normal scope and `--max-pages` budget. JS chunks referenced from inside bundles (dynamic `import()`, manifest strings) are always followed, bounded by `--max-asset-depth`. |

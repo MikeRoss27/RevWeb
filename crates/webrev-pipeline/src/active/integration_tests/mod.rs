@@ -1,6 +1,7 @@
 //! Wire-level regression fixtures: positives, controls and incomplete scans.
 mod bola;
 mod fixture;
+mod header_mining;
 mod limits;
 mod mcp;
 mod proofs;
