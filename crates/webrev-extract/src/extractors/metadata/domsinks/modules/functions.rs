@@ -36,13 +36,18 @@ use summary::summary_of;
 const RESERVED: [&str; 6] = ["document", "location", "window", "self", "eval", "Function"];
 const MAX_CALLABLES: usize = 128;
 const MAX_INNER_CALLABLES: usize = 32;
-const MAX_SUMMARY_PASSES: usize = 3;
+const MAX_SUMMARY_PASSES: usize = 6;
 const MAX_OBJECT_PROPS: usize = 64;
 
 /// Summaries plus the derived dispatch/method/spans maps a visitor
 /// needs to resolve calls.
 #[derive(Clone, Default)]
 pub(super) struct CallableRegistry {
+    /// Every collected callable key, summarized or not: a call to
+    /// a known local callable never falls back to unknown-call
+    /// propagation, so a pure mutual-recursion cycle cannot invent
+    /// a param-to-return flow with no base case (PR3 #75).
+    pub(super) keys: BTreeSet<String>,
     pub(super) functions: BTreeMap<String, ImportedFunction>,
     pub(super) dispatch: BTreeMap<String, ImportedFunction>,
     pub(super) methods: BTreeMap<String, ImportedFunction>,
@@ -53,6 +58,12 @@ impl CallableRegistry {
     /// Seed a visitor with this registry, merging method summaries
     /// with any already present (imports) as an ambiguous union.
     pub(super) fn seed(&self, visitor: &mut TaintVisitor) {
+        for key in &self.keys {
+            visitor.registry_keys.insert(key.clone());
+            if let Some(root) = key.split('.').next() {
+                visitor.registry_keys.insert(root.to_owned());
+            }
+        }
         for (key, function) in &self.functions {
             visitor.scopes[0].entry(key.clone()).or_insert(None);
             visitor
@@ -101,6 +112,8 @@ enum Body<'a> {
 struct Raw<'a> {
     key: String,
     params: Vec<&'a Pat>,
+    /// Highest literal `arguments[i]` position read in the body.
+    arguments_arity: usize,
     body: Body<'a>,
     span: (usize, usize),
     is_generator: bool,
@@ -288,7 +301,14 @@ fn build_registry(
         .filter(|raw| summaries.contains_key(&raw.key))
         .map(|raw| (raw.key.clone(), raw.span))
         .collect();
+    let keys = collected
+        .raw
+        .iter()
+        .map(|raw| raw.key.clone())
+        .chain(collected.aliases.iter().map(|(alias, _)| alias.clone()))
+        .collect();
     CallableRegistry {
+        keys,
         functions,
         dispatch,
         methods,

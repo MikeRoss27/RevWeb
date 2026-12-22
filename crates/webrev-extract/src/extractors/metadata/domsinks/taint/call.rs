@@ -6,17 +6,91 @@ use super::super::sinks::{
     NON_STRING_PLAIN_CALLS, NON_STRING_RESULT_CALLS, SIDE_EFFECT_METHOD_CALLS,
 };
 use super::super::sources::{
-    DECODER_CALLS, HTML_ENCODER_CALLS, HTML_ENCODER_PATHS, SANITIZER_CALLS, SANITIZER_PATHS,
+    Tier, DECODER_CALLS, HTML_ENCODER_CALLS, HTML_ENCODER_PATHS, SANITIZER_CALLS, SANITIZER_PATHS,
     TAINT_PRESERVING_CALLS,
 };
-use super::origin::regex_is_html_safe;
-use super::{replace_escapes_char, Taint, TaintVisitor, REQUIRED_ESCAPED};
+use super::origin::{regex_is_html_safe, replace_neutralizes_chars};
+use super::{
+    expanded_args, is_formdata_like_name, receiver_is_jquery, ElemKind, Taint, TaintVisitor,
+    FORM_VALUE_ORIGIN, REQUIRED_ESCAPED,
+};
 use std::collections::BTreeSet;
 use swc_core::ecma::ast::{CallExpr, Callee, Expr, ExprOrSpread, NewExpr, OptChainBase};
 
 impl TaintVisitor {
+    /// Is this expression a `new FormData(…)` construction (global
+    /// unshadowed, or `window.FormData`)?
+    fn is_new_formdata(&self, expr: &Expr) -> bool {
+        let Expr::New(new_expr) = expr else {
+            return false;
+        };
+        match &*new_expr.callee {
+            Expr::Ident(id) => id.sym.as_ref() == "FormData" && !self.is_bound("FormData"),
+            Expr::Member(m) => {
+                member_prop_name(m).as_deref() == Some("FormData")
+                    && matches!(
+                        super::super::ast::member_path(&m.obj).as_deref(),
+                        Some("window" | "self")
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// Is this `.get(…)` receiver recognizably a `FormData`: a fresh
+    /// construction, a binding tracked from one, or a FormData-named
+    /// binding (parameter/import from elsewhere)?
+    fn is_formdata_receiver(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Paren(p) => self.is_formdata_receiver(&p.expr),
+            Expr::Ident(id) => match self.formdata_binding_state(id.sym.as_ref()) {
+                // A tracked binding verdict wins over the name: a
+                // `formData` known to hold a `Map` must not seed.
+                Some(holds) => holds,
+                None => is_formdata_like_name(id.sym.as_ref()),
+            },
+            other => self.is_new_formdata(other),
+        }
+    }
+
+    /// Remember whether `name` currently holds a `FormData` (marker
+    /// key in the scope map, like the regex binding; a tombstone
+    /// `None` records a known non-FormData value so an outer marker
+    /// cannot leak past a reassignment or shadowing parameter).
+    pub(in super::super) fn note_formdata_binding(&mut self, name: &str, expr: &Expr) {
+        let holds = self.is_new_formdata(expr)
+            || matches!(expr, Expr::Ident(id) if self.is_tracked_formdata(id.sym.as_ref()));
+        let key = format!("{name}\0\u{1}formdata");
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(
+                key,
+                holds.then(|| Taint::from_origin("formdata".to_owned())),
+            );
+        }
+    }
+
+    /// Tracked `FormData` state of a binding: `Some(true)` holds one,
+    /// `Some(false)` is known to hold something else, `None` is
+    /// untracked or shadowed by a parameter (name heuristic applies).
+    fn formdata_binding_state(&self, name: &str) -> Option<bool> {
+        let key = format!("{name}\0\u{1}formdata");
+        for scope in self.scopes.iter().rev() {
+            if let Some(state) = scope.get(&key) {
+                return Some(state.is_some());
+            }
+            if scope.contains_key(name) {
+                return None;
+            }
+        }
+        None
+    }
+
+    fn is_tracked_formdata(&self, name: &str) -> bool {
+        self.formdata_binding_state(name) == Some(true)
+    }
+
     #[allow(clippy::too_many_lines)] // exhaustive callee-form match
-    pub(in super::super) fn classify_call(&self, call: &CallExpr, depth: usize) -> Option<Taint> {
+    pub(super) fn classify_call(&self, call: &CallExpr, depth: usize) -> Option<Taint> {
         let Callee::Expr(callee) = &call.callee else {
             return None;
         };
@@ -35,12 +109,54 @@ impl TaintVisitor {
             }
             return None;
         }
+        // Form-value calls (PR3 #72) before summary resolution, so a
+        // same-named user method cannot steal the shape: jQuery
+        // `$(sel).val()` getter (a setter argument is a write, not a
+        // source) and `FormData.get(name)`/`getAll(name)` on a fresh
+        // `new FormData(…)`, a tracked binding, or a FormData-named
+        // binding. A generic `data.get(name)` / `widget.val()` does
+        // not match.
+        if let Expr::Member(m) = &**callee {
+            match member_prop_name(m).as_deref() {
+                Some("val")
+                    if call.args.is_empty()
+                        && (receiver_is_jquery(&m.obj)
+                            || self.element_kind_of(&m.obj) == Some(ElemKind::JQuery)) =>
+                {
+                    return Some(Taint::direct(
+                        FORM_VALUE_ORIGIN.to_owned(),
+                        Tier::Conditional,
+                    ));
+                }
+                Some("get" | "getAll")
+                    if call.args.len() == 1
+                        && call.args[0].spread.is_none()
+                        && self.is_formdata_receiver(&m.obj) =>
+                {
+                    return Some(Taint::direct(
+                        FORM_VALUE_ORIGIN.to_owned(),
+                        Tier::Conditional,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        // An element-producing call (`document.querySelector(…)`,
+        // `list.item(0)`, `$(sel)`) returns an element, not a
+        // tainted string: a tainted selector argument must not make
+        // the element itself flow into a sink (PR3 #73).
+        if self.call_element_kind(call, depth).is_some() {
+            return None;
+        }
         // Summarized callable (TECH-4 registry): its return verdict
         // replaces generic unknown-call propagation, so a callee that
         // sanitizes cleans the result and a param→return flow carries
         // the argument. Recognised sanitizer/encoder paths keep
         // priority over a same-named local summary.
-        if call.args.iter().all(|arg| arg.spread.is_none()) {
+        if expanded_args(&call.args)
+            .iter()
+            .all(|arg| arg.spread.is_none())
+        {
             let sanitizer_path = match &**callee {
                 Expr::Member(m) => member_expr_path(m).is_some_and(|path| {
                     SANITIZER_PATHS.contains(&path.as_str())
@@ -58,6 +174,19 @@ impl TaintVisitor {
                         return None;
                     }
                     return self.summary_return_taint(&function, &call.args, depth);
+                }
+                // Known local callable with no (or an unavailable)
+                // summary: its body was analyzed, so unknown-call
+                // propagation must not invent a return flow — a
+                // pure mutual-recursion cycle has no base case and
+                // returns nothing (PR3 #75).
+                let callee_path = match &**callee {
+                    Expr::Ident(id) => Some(id.sym.to_string()),
+                    Expr::Member(m) => member_expr_path(m),
+                    _ => None,
+                };
+                if callee_path.is_some_and(|path| self.registry_keys.contains(&path)) {
+                    return None;
                 }
             }
         }
@@ -89,6 +218,8 @@ impl TaintVisitor {
                 self.first_tainted_arg(&call.args, depth + 1)
                     .map(|taint| Taint {
                         html_safe: true,
+                        // he/lodash/Sanitizer encoders escape quotes.
+                        attr_safe: true,
                         ..taint.transformed(&transformation)
                     })
             }
@@ -108,6 +239,7 @@ impl TaintVisitor {
                 self.first_tainted_arg(&call.args, depth + 1)
                     .map(|taint| Taint {
                         html_safe: true,
+                        attr_safe: false,
                         nav_safe: is_script_url,
                         ..taint.transformed(&transformation)
                     })
@@ -116,6 +248,9 @@ impl TaintVisitor {
                 .first_tainted_arg(&call.args, depth + 1)
                 .map(|taint| Taint {
                     html_safe: true,
+                    // `encodeURI`/`encodeURIComponent` leave `'`
+                    // live; home-grown `escapeHtml` conventions vary.
+                    attr_safe: matches!(id.sym.as_ref(), "escape" | "btoa"),
                     ..taint.transformed(id.sym.as_ref())
                 }),
             // Decoders undo contextual encoding.
@@ -137,15 +272,18 @@ impl TaintVisitor {
                 ) =>
             {
                 let transformation = member_prop_name(m).unwrap_or_else(|| "method".into());
-                match replace_escapes_char(&call.args) {
-                    Some(ch) => {
-                        let mut escaped = BTreeSet::from([ch]);
+                match replace_neutralizes_chars(&call.args, &transformation) {
+                    Some(chars) => {
+                        let mut escaped = chars;
                         let base = self.replace_chain_base(&m.obj, &mut escaped, depth + 1)?;
                         if REQUIRED_ESCAPED.iter().all(|c| escaped.contains(c)) {
                             // Entity-encoding `<`/`>` makes the value safe
                             // for HTML interpolation, not for code/navigation.
                             Some(Taint {
                                 html_safe: true,
+                                // Attribute-safe only when both
+                                // quotes are neutralised too.
+                                attr_safe: escaped.contains(&'"') && escaped.contains(&'\''),
                                 ..base.transformed(&transformation)
                             })
                         } else {
@@ -157,6 +295,7 @@ impl TaintVisitor {
                         // into an encoded value via its replacement text.
                         Taint {
                             html_safe: false,
+                            attr_safe: false,
                             ..taint.transformed(&transformation)
                         }
                     }),
@@ -204,7 +343,7 @@ impl TaintVisitor {
                 ) =>
             {
                 let transformation = member_prop_name(m).unwrap_or_else(|| "method".into());
-                call.args
+                expanded_args(&call.args)
                     .iter()
                     .filter(|arg| arg.spread.is_none())
                     .filter_map(|arg| self.classify_depth(&arg.expr, depth + 1))
@@ -249,6 +388,7 @@ impl TaintVisitor {
                     .reduce(Taint::union);
                 Taint::union_opt(receiver, argument).map(|taint| Taint {
                     html_safe: safe_pattern || taint.html_safe,
+                    attr_safe: safe_pattern || taint.attr_safe,
                     ..taint.transformed(&prop)
                 })
             }
@@ -328,7 +468,8 @@ impl TaintVisitor {
         if depth > crate::js_parse::MAX_AST_DEPTH {
             return None;
         }
-        args.iter()
+        expanded_args(args)
+            .iter()
             .filter(|a| a.spread.is_none())
             .find_map(|a| self.classify_depth(&a.expr, depth + 1))
     }
@@ -355,8 +496,9 @@ impl TaintVisitor {
                         member_prop_name(m).as_deref(),
                         Some("replace" | "replaceAll")
                     ) {
-                        if let Some(ch) = replace_escapes_char(&call.args) {
-                            escaped.insert(ch);
+                        let method = member_prop_name(m).unwrap_or_default();
+                        if let Some(chars) = replace_neutralizes_chars(&call.args, &method) {
+                            escaped.extend(chars);
                             return self.replace_chain_base(&m.obj, escaped, depth + 1);
                         }
                     }

@@ -109,7 +109,10 @@ fn pinned_swipe_dom_xss_diagnostic() {
     let (manifest, inventory_files) = load_pinned_swipe(&root);
     // Improvements on these positives are allowed. Every other adjudicated
     // case must retain its own result; aggregate counts could hide a swap.
-    let known_misses = BTreeSet::from(["swipe-simpleDOMXSS1-index", "swipe-testFields3-index"]);
+    // `swipe-testFields3-index` was removed from this set on
+    // 2026-12-16: it is detected (TP15/FN1), already at the
+    // pre-PR3 baseline, so the floor now pins it.
+    let known_misses = BTreeSet::from(["swipe-simpleDOMXSS1-index"]);
     let registry = ExtractorRegistry::with_defaults();
     let mut ids = BTreeSet::new();
     let mut used_files = BTreeSet::new();

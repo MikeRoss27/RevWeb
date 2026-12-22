@@ -2,13 +2,51 @@
 //! an expression carries attacker-controlled text.
 
 use super::super::ast::{member_expr_path, member_prop_name};
-use super::super::sources::known_source;
+use super::super::sources::{known_source, Tier};
 use super::origin::regex_literal_source;
-use super::{literal_prefix, nav_prefix_is_fixed, Taint, TaintVisitor};
+use super::{
+    literal_prefix, member_chain, nav_prefix_is_fixed, ChainSegment, ElemKind, Taint, TaintVisitor,
+    COMPONENT_PROP_ORIGIN, FORM_VALUE_ORIGIN,
+};
 use swc_core::ecma::ast::{
     AssignExpr, AssignOp, AssignTarget, BinaryOp, CallExpr, Callee, Expr, MemberExpr, OptChainBase,
     SimpleAssignTarget,
 };
+
+/// Does this literal text end inside an HTML tag attribute, so an
+/// interpolated value lands in attribute context
+/// (`` `<input placeholder="${v}">` ``, `` `<a href=${v}>` ``,
+/// `` `<div ${v}>` ``)? A value encoded only for element content
+/// (`<`/`>` neutralised, quotes live) breaks out there, so its
+/// `html_safe` verdict must not suppress the flow.
+fn in_html_attribute(literal: &str) -> bool {
+    let Some(open) = literal.rfind('<') else {
+        return false;
+    };
+    let tail = &literal[open..];
+    if tail.contains('>') {
+        return false;
+    }
+    // Inside a quoted attribute value.
+    if tail.matches('"').count() % 2 == 1 || tail.matches('\'').count() % 2 == 1 {
+        return true;
+    }
+    // Unquoted attribute value (`href=${v}`, `href=/x${v}`).
+    if let Some(eq) = tail.rfind('=') {
+        let after = &tail[eq + 1..];
+        if !after.chars().any(char::is_whitespace) {
+            return true;
+        }
+    }
+    // Attribute-name position (`<div ${v}>`): spaces/quotes in the
+    // value inject new attributes.
+    tail.len() > 1
+        && tail.ends_with(char::is_whitespace)
+        && tail[1..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+}
 
 impl TaintVisitor {
     /// Classify an expression's taint, following the three flow rules.
@@ -79,10 +117,20 @@ impl TaintVisitor {
                         | BinaryOp::NullishCoalescing
                 ) =>
             {
-                let merged = Taint::union_opt(
-                    self.classify_depth(&bin.left, depth + 1),
-                    self.classify_depth(&bin.right, depth + 1),
-                );
+                let left_taint = self.classify_depth(&bin.left, depth + 1);
+                let mut right_taint = self.classify_depth(&bin.right, depth + 1);
+                // `'<input placeholder="' + v + '">'`: content-only
+                // encoding does not survive attribute context.
+                if bin.op == BinaryOp::Add
+                    && literal_prefix(&bin.left).is_some_and(|prefix| in_html_attribute(&prefix))
+                {
+                    if let Some(taint) = &mut right_taint {
+                        if !taint.attr_safe {
+                            taint.html_safe = false;
+                        }
+                    }
+                }
+                let merged = Taint::union_opt(left_taint, right_taint);
                 match merged {
                     // `'/redirect?to=' + tainted`: literal prefix fixes
                     // the scheme/path, so navigation cannot be hijacked
@@ -103,7 +151,23 @@ impl TaintVisitor {
             Expr::Tpl(tpl) => tpl
                 .exprs
                 .iter()
-                .filter_map(|e| self.classify_depth(e, depth + 1))
+                .enumerate()
+                .filter_map(|(index, e)| {
+                    let mut taint = self.classify_depth(e, depth + 1)?;
+                    // Attribute interpolation downgrades a
+                    // content-only encoding (see `in_html_attribute`).
+                    let literal_before: String = tpl
+                        .quasis
+                        .iter()
+                        .take(index + 1)
+                        .filter_map(|quasi| quasi.cooked.as_ref())
+                        .map(|cooked| cooked.to_string_lossy().into_owned())
+                        .collect();
+                    if in_html_attribute(&literal_before) && !taint.attr_safe {
+                        taint.html_safe = false;
+                    }
+                    Some(taint)
+                })
                 .reduce(Taint::union)
                 .map(|taint| {
                     let prefix = tpl
@@ -270,7 +334,121 @@ impl TaintVisitor {
         if let Some(taint) = self.property_taint(m) {
             return taint;
         }
+        // `arguments[i]` reads parameter `i` of the enclosing plain
+        // function (PR3 #75); arrows inherit it. A local binding
+        // named `arguments` shadows the implicit object.
+        if let Expr::Ident(id) = &*m.obj {
+            if id.sym.as_ref() == "arguments" && !self.is_bound("arguments") {
+                if let swc_core::ecma::ast::MemberProp::Computed(computed) = &m.prop {
+                    if let Expr::Lit(swc_core::ecma::ast::Lit::Num(num)) = &*computed.expr {
+                        if num.value >= 0.0 && num.value < 16.0 {
+                            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                            let index = num.value as usize;
+                            let plain = self.fn_frames.iter().rev().find_map(|frame| match &frame
+                                .arguments
+                            {
+                                super::ArgumentsKind::Plain {
+                                    origins,
+                                    unverified,
+                                } => Some((origins, *unverified)),
+                                super::ArgumentsKind::Inherited => None,
+                            });
+                            if let Some((origins, unverified)) = plain {
+                                return match origins.get(index) {
+                                    Some(Some(origin)) => Some(Taint::from_origin(origin.clone())),
+                                    _ if unverified => Some(Taint::from_origin(
+                                        super::UNVERIFIED_CALLER_ORIGIN.to_owned(),
+                                    )),
+                                    _ => None,
+                                };
+                            }
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        // Recognizable form-value read (PR3 #72): `….value` on a DOM
+        // lookup, a `document.forms` chain, a form-named binding's
+        // field, or a form-event handler's `event.target`. The heap
+        // verdict above wins first, so a known-clean recorded field
+        // on a form-named data object stays clean. A generic
+        // `config.value` matches none of the shapes and falls through.
+        // Component prop read (PR3 #74): `this.props.*` inside a
+        // component class method (arrows capture the instance; a
+        // nested plain function resets it). The heap verdict above
+        // still wins for a recorded-clean property.
+        if self.is_this_props_member(m) {
+            return Some(Taint::direct(
+                COMPONENT_PROP_ORIGIN.to_owned(),
+                Tier::Conditional,
+            ));
+        }
+        if member_prop_name(m).as_deref() == Some("value") && self.is_form_value_member(m) {
+            return Some(Taint::direct(
+                FORM_VALUE_ORIGIN.to_owned(),
+                Tier::Conditional,
+            ));
+        }
+        // An element-producing read (`list[0]`, `f.username`,
+        // `el.parentElement`) is an element, not a tainted string:
+        // it must not inherit the container's taint by fallback.
+        // Recorded heap state above still wins for exact properties.
+        if self.element_kind_of(&Expr::Member(m.clone())).is_some() {
+            return None;
+        }
         self.classify_depth(&m.obj, depth + 1).map(Taint::laundered)
+    }
+
+    /// Is `name` the event parameter of an enclosing form-event
+    /// handler (`is_target` = destructured `({target})`), unshadowed
+    /// by any inner function's parameters?
+    pub(super) fn form_event_param(&self, name: &str) -> Option<bool> {
+        for (index, frame) in self.fn_frames.iter().enumerate().rev() {
+            if let Some((param, is_target)) = &frame.event_param {
+                if param == name {
+                    let shadowed = self.fn_frames[index + 1..]
+                        .iter()
+                        .any(|frame| frame.bound.iter().any(|b| b == name));
+                    return (!shadowed).then_some(*is_target);
+                }
+            }
+        }
+        None
+    }
+
+    /// Recognizable form-value member shapes (PR3 #72 direct shapes,
+    /// #73 intermediate bindings); `m` is the `.value` access itself.
+    /// The read seeds exactly when the object expression is a tracked
+    /// or recognizable control element: a DOM lookup
+    /// (`document.querySelector(…).value`), a `document.forms` /
+    /// form-named field, a form-event handler's `event.target`, or a
+    /// variable bound to any of those (`const i =
+    /// document.querySelector('input'); i.value`). A generic
+    /// `config.value`, a bare form/collection `.value`, and a binding
+    /// reassigned or shadowed away from an element match none of
+    /// these and fall through.
+    /// Is this member access `this.props` or `this.props.<field>…`
+    /// where `this` is a component instance (PR3 #74)?
+    fn is_this_props_member(&self, m: &MemberExpr) -> bool {
+        if !self
+            .fn_frames
+            .last()
+            .is_some_and(|frame| frame.this_is_component)
+        {
+            return false;
+        }
+        match member_chain(&Expr::Member(m.clone())) {
+            Some((Expr::This(_), segments)) => matches!(
+                segments.first(),
+                Some(ChainSegment::Prop(prop)) if prop == "props"
+            ),
+            _ => false,
+        }
+    }
+
+    fn is_form_value_member(&self, m: &MemberExpr) -> bool {
+        self.element_kind_of(&m.obj) == Some(ElemKind::Control)
     }
 
     /// Value taint of an assignment expression (see `Expr::Assign` above).
@@ -303,7 +481,10 @@ impl TaintVisitor {
     /// map under a marker key), or forget it on any other assignment.
     pub(in super::super) fn note_regex_binding(&mut self, name: &str, expr: &Expr) {
         let key = format!("{name}\0\u{1}regex");
-        let source = regex_literal_source(expr);
+        let source = regex_literal_source(expr).or_else(|| match expr {
+            Expr::Ident(id) if id.sym.as_ref() != name => self.regex_source_of(expr),
+            _ => None,
+        });
         if let Some(scope) = self.scopes.last_mut() {
             match source {
                 Some(source) => {

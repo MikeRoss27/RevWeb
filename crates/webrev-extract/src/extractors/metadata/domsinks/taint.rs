@@ -2,21 +2,29 @@
 //! Intra-procedural taint tracker state and flow rules; the AST traversal
 //! lives in [`visit`], expression/call classification in [`classify`] and
 //! [`call`], sink handling in [`sink`], handler seeding in [`handlers`],
-//! scope/callable state in [`state`] and origin-guard helpers in
-//! [`origin`].
+//! scope/callable state in [`state`], DOM-element bindings in
+//! [`element`] and origin-guard helpers in [`origin`].
 
+pub(super) mod arguments;
 mod call;
 mod classify;
+mod component;
+mod element;
 mod handlers;
 mod heap;
 mod origin;
 mod sink;
 mod state;
+pub(super) mod unverified;
 mod visit;
 
+use element::is_nullish;
+pub(super) use element::ElemKind;
+
+use super::ast::member_prop_name;
 use super::sources::{tier_of_origin, Tier};
 use std::collections::{BTreeMap, BTreeSet};
-use swc_core::ecma::ast::{BinaryOp, Callee, Expr, ExprOrSpread, Lit, MemberExpr};
+use swc_core::ecma::ast::{BinaryOp, CallExpr, Callee, Expr, Lit, MemberExpr, OptChainBase};
 use webrev_core::Confidence;
 
 /// A value found to carry taint.
@@ -38,6 +46,12 @@ pub(super) struct Taint {
     pub(super) direct: bool,
     pub(super) tier: Tier,
     pub(super) html_safe: bool,
+    /// The encoding also neutralises quotes, so the value is safe
+    /// interpolated inside a quoted HTML attribute
+    /// (`placeholder="${v}"`). Encoding/stripping only `<`/`>` is
+    /// `html_safe` for element content but not `attr_safe`: a quote
+    /// in the value breaks out of the attribute.
+    pub(super) attr_safe: bool,
     /// The value's scheme/path prefix is fixed by a literal
     /// (`'/redirect?to=' + tainted`, `` `/u/${tainted}` ``), so it cannot
     /// become a `javascript:`/`data:` navigation even though the tail is
@@ -59,6 +73,7 @@ impl Taint {
             direct: false,
             tier,
             html_safe: false,
+            attr_safe: false,
             nav_safe: false,
             ambiguous: false,
         }
@@ -70,6 +85,7 @@ impl Taint {
             direct: true,
             tier,
             html_safe: false,
+            attr_safe: false,
             nav_safe: false,
             ambiguous: false,
         }
@@ -97,10 +113,19 @@ impl Taint {
     #[allow(clippy::needless_pass_by_value)] // used as `Iterator::reduce` combiner
     fn union(self, other: Self) -> Self {
         Self {
-            origin: self.origin,
+            // The label names the most controllable contributor, so
+            // an unverified-caller value merged with a verified
+            // source is reported as the verified flow (PR3 #76:
+            // the tiers are never pooled under the weaker label).
+            origin: if other.tier > self.tier {
+                other.origin.clone()
+            } else {
+                self.origin
+            },
             direct: false,
             tier: self.tier.max(other.tier),
             html_safe: self.html_safe && other.html_safe,
+            attr_safe: self.attr_safe && other.attr_safe,
             nav_safe: self.nav_safe && other.nav_safe,
             ambiguous: self.ambiguous || other.ambiguous,
         }
@@ -215,67 +240,148 @@ fn receiver_is_jquery(expr: &Expr) -> bool {
     }
 }
 
+/// Origin label for every form-value source (PR3 #72). The tier is
+/// `Conditional` (see `sources::tier_of_origin`), so a traced flow is
+/// `Medium` even when the sink argument is the source expression itself.
+const FORM_VALUE_ORIGIN: &str = "form.value";
+
+/// Origin label for JSX-gated component props (PR3 #74). The tier is
+/// `Conditional` (see `sources::tier_of_origin`): the caller may or
+/// may not feed the prop from a real source, so a traced flow is a
+/// `Medium` candidate, never a verified flow.
+const COMPONENT_PROP_ORIGIN: &str = "component.prop";
+
+/// Origin label for the unverified-caller tier (PR3 #76): the
+/// parameter of a top-level/exported function never called in its
+/// own file. The tier is `Unverified` (see
+/// `sources::tier_of_origin`), so a traced flow is `Low`, and the
+/// exact label is what benchmark harnesses split on to keep this
+/// tier out of verified-flow metrics.
+const UNVERIFIED_CALLER_ORIGIN: &str = "function parameter (unverified caller)";
+
+/// Events whose handler parameter's `target` is the form/control the
+/// user just edited, so `event.target.value` is a form value.
+const FORM_EVENTS: &[&str] = &["submit", "input", "change"];
+
+/// Does an event-name string name a form event? jQuery allows several
+/// space-separated and namespaced names (`'submit.app input'`).
+fn is_form_event_name(name: &str) -> bool {
+    name.split_whitespace()
+        .any(|token| FORM_EVENTS.contains(&token.split('.').next().unwrap_or(token)))
+}
+
+/// Positional arguments with array-literal spreads spliced in
+/// (PR3 #75): `show(...[a, b])` passes `a`/`b` at positions 0/1,
+/// so summary sink/return resolution sees them. A non-literal
+/// spread stays a spread argument and summary resolution declines,
+/// as before.
+pub(super) fn expanded_args(
+    args: &[swc_core::ecma::ast::ExprOrSpread],
+) -> std::borrow::Cow<'_, [swc_core::ecma::ast::ExprOrSpread]> {
+    if !args
+        .iter()
+        .any(|arg| arg.spread.is_some() && matches!(&*arg.expr, Expr::Array(_)))
+    {
+        return std::borrow::Cow::Borrowed(args);
+    }
+    let mut out = Vec::with_capacity(args.len());
+    for arg in args {
+        if arg.spread.is_some() {
+            if let Expr::Array(array) = &*arg.expr {
+                if array
+                    .elems
+                    .iter()
+                    .all(|elem| elem.as_ref().is_some_and(|elem| elem.spread.is_none()))
+                {
+                    out.extend(array.elems.iter().flatten().cloned());
+                    continue;
+                }
+            }
+        }
+        out.push(arg.clone());
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// String literal argument at `index`, if present and not spread.
+fn string_arg(call: &CallExpr, index: usize) -> Option<String> {
+    let arg = call.args.get(index).filter(|arg| arg.spread.is_none())?;
+    match &*arg.expr {
+        Expr::Lit(Lit::Str(s)) => Some(s.value.to_string_lossy().into_owned()),
+        _ => None,
+    }
+}
+
+/// Does this identifier name look like a form element binding (`form`,
+/// `loginForm`, `my_form`, `formEl`)? A camel/snake boundary is required
+/// so unrelated names that merely end in the letters (`platform`) or
+/// contain them (`format`) do not qualify.
+fn is_form_like_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("form")
+        || name.ends_with("Form")
+        || name.ends_with("_form")
+        || (name.starts_with("form")
+            && name[4..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase() || c == '_'))
+}
+
+/// Does this identifier name look like a `FormData` binding (`formData`,
+/// `loginFormData`, `form_data`)? Same boundary discipline as
+/// [`is_form_like_name`]: a bare `data` never qualifies.
+fn is_formdata_like_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("formdata")
+        || name.ends_with("FormData")
+        || name.ends_with("_form_data")
+        || (name.starts_with("formData")
+            && name[8..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase() || c == '_'))
+}
+
+/// One segment of a flattened member chain: a named property or a
+/// computed access (`forms[0]`, `elements[name]`).
+#[derive(PartialEq, Eq)]
+enum ChainSegment {
+    Prop(String),
+    Computed,
+}
+
+/// Flatten `a.b[c].d` into its root expression and segments, or `None`
+/// when the chain is rooted in a call/exotic expression.
+fn member_chain(expr: &Expr) -> Option<(&Expr, Vec<ChainSegment>)> {
+    match expr {
+        Expr::Paren(p) => member_chain(&p.expr),
+        Expr::Member(m) => {
+            let (root, mut segments) = member_chain(&m.obj)?;
+            segments.push(match member_prop_name(m) {
+                Some(name) => ChainSegment::Prop(name),
+                None => ChainSegment::Computed,
+            });
+            Some((root, segments))
+        }
+        Expr::OptChain(chain) => match &*chain.base {
+            OptChainBase::Member(m) => {
+                let (root, mut segments) = member_chain(&m.obj)?;
+                segments.push(match member_prop_name(m) {
+                    Some(name) => ChainSegment::Prop(name),
+                    None => ChainSegment::Computed,
+                });
+                Some((root, segments))
+            }
+            OptChainBase::Call(_) => None,
+        },
+        _ => Some((expr, Vec::new())),
+    }
+}
+
 /// The two HTML metacharacters that actually enable tag/attribute injection.
 /// A hand-rolled entity-encoding `.replace()` chain is only treated as
 /// taint-breaking once it covers *both* of these — escaping `&` alone (or
 /// quotes alone) still lets `<script>` through, so it must not clear taint.
 const REQUIRED_ESCAPED: [char; 2] = ['<', '>'];
-
-/// If `pattern` is a one-character literal or a single-flag-`g` one-character
-/// regex matching an HTML metacharacter, and `replacement` is the matching
-/// HTML entity, return that character. Used to recognise one link of a
-/// `s.replace(/</g, '&lt;').replace(/>/g, '&gt;')`-style sanitizing chain
-/// without mistaking an arbitrary, unrelated `.replace()` call for one.
-fn replace_escapes_char(args: &[ExprOrSpread]) -> Option<char> {
-    let [pattern, replacement] = args else {
-        return None;
-    };
-    if pattern.spread.is_some() || replacement.spread.is_some() {
-        return None;
-    }
-    let target = match &*pattern.expr {
-        Expr::Lit(Lit::Str(s)) => single_char(&s.value.to_string_lossy()),
-        Expr::Lit(Lit::Regex(r)) if r.flags.as_ref().contains('g') => {
-            single_char_regex_source(r.exp.as_ref())
-        }
-        _ => None,
-    }?;
-    if !"&<>\"'".contains(target) {
-        return None;
-    }
-    let Expr::Lit(Lit::Str(replacement)) = &*replacement.expr else {
-        return None;
-    };
-    let entities: &[&str] = match target {
-        '&' => &["&amp;"],
-        '<' => &["&lt;"],
-        '>' => &["&gt;"],
-        '"' => &["&quot;"],
-        '\'' => &["&#39;", "&apos;"],
-        _ => return None,
-    };
-    let replacement = replacement.value.to_string_lossy();
-    entities
-        .iter()
-        .any(|entity| replacement.eq_ignore_ascii_case(entity))
-        .then_some(target)
-}
-
-/// A string that is exactly one character.
-fn single_char(value: &str) -> Option<char> {
-    let mut chars = value.chars();
-    let only = chars.next()?;
-    chars.next().is_none().then_some(only)
-}
-
-/// A regex source that matches exactly one (optionally backslash-escaped)
-/// character, e.g. `&`, `<` or `\<`.
-fn single_char_regex_source(source: &str) -> Option<char> {
-    match source.chars().collect::<Vec<_>>().as_slice() {
-        [c] | ['\\', c] => Some(*c),
-        _ => None,
-    }
-}
 
 /// Intra-procedural taint tracker. Scopes are a stack of
 /// `variable name -> taint origin`; `message` handler parameters are seeded as
@@ -288,9 +394,13 @@ pub(super) struct ImportedFunction {
     /// suffix (` -> slice`), and the contextual safety flags the
     /// returned value carries. Substituted with the caller's argument
     /// taint at the call site.
-    pub(super) param_returns: Vec<(usize, String, bool, bool)>,
+    pub(super) param_returns: Vec<(usize, String, bool, bool, bool)>,
     /// Contextual safety of the source-based return value.
     pub(super) returns_html_safe: bool,
+    pub(super) returns_attr_safe: bool,
+    /// The callable returns a DOM element/collection (PR3 #73):
+    /// `const i = getInput(); i.value` seeds through the binding.
+    pub(super) returns_element: Option<ElemKind>,
     pub(super) returns_nav_safe: bool,
     /// Parameter index, transformations, sink label and sink context.
     pub(super) sinks: Vec<(usize, String, String, SinkContext)>,
@@ -323,8 +433,15 @@ impl ImportedFunction {
             if union.returns.is_none() {
                 union.returns = other.returns;
                 union.returns_html_safe = other.returns_html_safe;
+                union.returns_attr_safe = other.returns_attr_safe;
                 union.returns_nav_safe = other.returns_nav_safe;
             }
+            // May-element union: one arm returning an element is
+            // enough for the dispatch result to be a candidate.
+            union.returns_element = match (union.returns_element, other.returns_element) {
+                (Some(a), Some(b)) => ElemKind::merge(Some(a), Some(b)),
+                (a, b) => a.or(b),
+            };
             for flow in other.param_returns {
                 if !union.param_returns.contains(&flow) {
                     union.param_returns.push(flow);
@@ -343,6 +460,37 @@ impl ImportedFunction {
         }
         Some(union)
     }
+}
+
+/// One enclosing function: its bound parameter names plus, for a
+/// form-event handler, its event parameter `(name, is_target)` —
+/// `is_target` when destructured as `({target}) => …`, so the binding
+/// itself is the control. Lets `event.target.value` resolve lexically
+/// without seeding a shadowed inner parameter, and `this.<field>.value`
+/// seed only where `this` is the handled form.
+/// How `arguments` resolves in one frame (PR3 #75/#76): arrows
+/// inherit the enclosing plain function; a plain frame carries the
+/// taint origin per parameter index, and whether undeclared
+/// positions are caller-supplied (unverified-caller candidate).
+#[derive(Clone)]
+pub(super) enum ArgumentsKind {
+    Inherited,
+    Plain {
+        origins: Vec<Option<String>>,
+        unverified: bool,
+    },
+}
+
+#[derive(Clone)]
+pub(super) struct FnFrame {
+    pub(super) bound: Vec<String>,
+    pub(super) arguments: ArgumentsKind,
+    pub(super) event_param: Option<(String, bool)>,
+    pub(super) is_form_handler: bool,
+    /// `this` is a component instance here (PR3 #74), so
+    /// `this.props.*` seeds. Arrows capture it from the enclosing
+    /// frame; a nested plain function resets it.
+    pub(super) this_is_component: bool,
 }
 
 pub(super) struct TaintVisitor {
@@ -367,9 +515,29 @@ pub(super) struct TaintVisitor {
     /// Byte-range spans of function/arrow literals that are `message` handlers,
     /// so their first parameter can be seeded as tainted.
     pub(super) handler_spans: BTreeSet<(usize, usize)>,
+    /// Byte-range spans of `submit`/`input`/`change` handler literals,
+    /// so `event.target.value` inside them seeds as `form.value` (#72).
+    pub(super) form_handler_spans: BTreeSet<(usize, usize)>,
+    /// Byte-range spans of JSX-gated component functions/arrows
+    /// (PR3 #74), so their first parameter seeds as `component.prop`.
+    pub(super) component_spans: BTreeSet<(usize, usize)>,
+    /// Byte-range spans of instance methods/constructor/arrow class
+    /// properties of component classes (PR3 #74), so `this.props.*`
+    /// seeds inside them.
+    pub(super) component_class_method_spans: BTreeSet<(usize, usize)>,
+    /// Byte-range spans of top-level/exported functions never called
+    /// in-file (PR3 #76), so their parameters seed as
+    /// `function parameter (unverified caller)` at `Low`.
+    pub(super) unverified_spans: BTreeSet<(usize, usize)>,
+    /// Enclosing function frames (see [`FnFrame`]).
+    pub(super) fn_frames: Vec<FnFrame>,
     /// Function/arrow spans whose first parameter is seeded with a known
     /// taint (iteration/promise callbacks on a tainted receiver).
     pub(super) seeded_params: BTreeMap<(usize, usize), Vec<(usize, Taint)>>,
+    /// Function/arrow spans whose parameter at the given index is a
+    /// tracked DOM element (PR3 #73): iteration callbacks over an
+    /// element collection and IIFEs handed an element argument.
+    pub(super) seeded_element_params: BTreeMap<(usize, usize), Vec<(usize, ElemKind)>>,
     /// Whether any heap property state has been recorded (gates the
     /// container-taint scan in `lookup_container`).
     pub(super) heap_used: bool,

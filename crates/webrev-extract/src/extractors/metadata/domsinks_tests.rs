@@ -365,6 +365,17 @@ fn traced(js: &str) -> Vec<String> {
         .collect()
 }
 
+/// Traced flows outside the unverified-caller tier (PR3 #76): the
+/// `Low` candidate label is measured separately and never pooled
+/// with verified flows, so negatives for a stronger source label
+/// assert on this set.
+fn traced_verified(js: &str) -> Vec<String> {
+    traced(js)
+        .into_iter()
+        .filter(|value| !value.starts_with("DOM XSS: function parameter (unverified caller)"))
+        .collect()
+}
+
 #[test]
 fn local_function_parameter_and_return_flows_are_traced() {
     let found = run("function show(x) { document.body.innerHTML = x; }\nshow(location.hash);");
@@ -455,3 +466,17 @@ fn deeply_nested_js_is_refused_not_fatal() {
 
 // TECH-1..TECH-4 coverage lives in the included file (same scope).
 include!("domsinks/domsinks_tests_tech.rs");
+
+// PR3 #72 form-value coverage lives in the included file (same scope).
+include!("domsinks/domsinks_tests_pr72.rs");
+// PR3 #73 element-binding coverage lives in the included file (same scope).
+include!("domsinks/domsinks_tests_pr73.rs");
+
+// PR3 #74 component-props coverage lives in the included file (same scope).
+include!("domsinks/domsinks_tests_pr74.rs");
+
+// PR3 #76 unverified-caller coverage lives in the included file.
+include!("domsinks/domsinks_tests_pr76.rs");
+
+// PR3 #75 param-summary coverage lives in the included file.
+include!("domsinks/domsinks_tests_pr75.rs");

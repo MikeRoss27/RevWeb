@@ -8,21 +8,21 @@
       "files": [
         {
           "bytes": 2218,
-          "elapsed_ms": 4,
+          "elapsed_ms": 3,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-w937-fg2h-xhq2/pre/src/api/handleEditKey.js"
         },
         {
           "bytes": 1656,
-          "elapsed_ms": 2,
+          "elapsed_ms": 1,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-w937-fg2h-xhq2/pre/src/api/handleRequestPopupChanges.js"
         },
         {
           "bytes": 4087,
-          "elapsed_ms": 5,
+          "elapsed_ms": 2,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-w937-fg2h-xhq2/pre/src/api/postMessage.js"
@@ -39,21 +39,21 @@
       "files": [
         {
           "bytes": 5105,
-          "elapsed_ms": 5,
+          "elapsed_ms": 2,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-w937-fg2h-xhq2/post/src/api/handleEditKey.js"
         },
         {
           "bytes": 2652,
-          "elapsed_ms": 4,
+          "elapsed_ms": 1,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-w937-fg2h-xhq2/post/src/api/handleRequestPopupChanges.js"
         },
         {
           "bytes": 4709,
-          "elapsed_ms": 10,
+          "elapsed_ms": 2,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-w937-fg2h-xhq2/post/src/api/postMessage.js"
@@ -70,21 +70,21 @@
       "files": [
         {
           "bytes": 24589,
-          "elapsed_ms": 28,
+          "elapsed_ms": 4,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-j5mf-6rh3-rhgg/pre/src/modules/notification.js"
         },
         {
           "bytes": 14985,
-          "elapsed_ms": 14,
+          "elapsed_ms": 8,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-j5mf-6rh3-rhgg/pre/src/modules/visualBuilder/pageBuilder.js"
         },
         {
           "bytes": 5193,
-          "elapsed_ms": 5,
+          "elapsed_ms": 4,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-j5mf-6rh3-rhgg/pre/src/util/campaignRender/nativeDisplay.js"
@@ -101,21 +101,21 @@
       "files": [
         {
           "bytes": 24747,
-          "elapsed_ms": 24,
+          "elapsed_ms": 4,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-j5mf-6rh3-rhgg/post/src/modules/notification.js"
         },
         {
           "bytes": 14889,
-          "elapsed_ms": 13,
+          "elapsed_ms": 7,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-j5mf-6rh3-rhgg/post/src/modules/visualBuilder/pageBuilder.js"
         },
         {
           "bytes": 5193,
-          "elapsed_ms": 5,
+          "elapsed_ms": 4,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-j5mf-6rh3-rhgg/post/src/util/campaignRender/nativeDisplay.js"
@@ -132,7 +132,7 @@
       "files": [
         {
           "bytes": 22812,
-          "elapsed_ms": 28,
+          "elapsed_ms": 4,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-hhqj-cfjx-vj25/pre/plugin/notes/speaker-view.html"
@@ -149,7 +149,7 @@
       "files": [
         {
           "bytes": 22885,
-          "elapsed_ms": 26,
+          "elapsed_ms": 3,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-hhqj-cfjx-vj25/post/plugin/notes/speaker-view.html"
@@ -166,7 +166,7 @@
       "files": [
         {
           "bytes": 11130,
-          "elapsed_ms": 8,
+          "elapsed_ms": 1,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-xvg9-69gf-fjrf/pre/material/templates/base.html"
@@ -183,7 +183,7 @@
       "files": [
         {
           "bytes": 11130,
-          "elapsed_ms": 6,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-xvg9-69gf-fjrf/post/material/templates/base.html"
@@ -193,37 +193,49 @@
       "id": "ghsa/GHSA-xvg9-69gf-fjrf/post"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 315936,
-          "elapsed_ms": 371,
-          "findings": [],
-          "flows": 0,
+          "elapsed_ms": 155,
+          "findings": [
+            "DOM XSS: location.href -> split -> setAttribute(srcdoc)"
+          ],
+          "flows": 1,
           "path": "ghsa/GHSA-9q4r-x2hj-jmvr/pre/copyparty/web/browser.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.href -> split -> setAttribute(srcdoc)"
+      ],
       "id": "ghsa/GHSA-9q4r-x2hj-jmvr/pre"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 315966,
-          "elapsed_ms": 360,
-          "findings": [],
-          "flows": 0,
+          "elapsed_ms": 150,
+          "findings": [
+            "DOM XSS: location.href -> split -> setAttribute(srcdoc)"
+          ],
+          "flows": 1,
           "path": "ghsa/GHSA-9q4r-x2hj-jmvr/post/copyparty/web/browser.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.href -> split -> setAttribute(srcdoc)"
+      ],
       "id": "ghsa/GHSA-9q4r-x2hj-jmvr/post"
     },
     {
@@ -234,7 +246,7 @@
       "files": [
         {
           "bytes": 102518,
-          "elapsed_ms": 112,
+          "elapsed_ms": 38,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-m2jw-cj8v-937r/pre/copyparty/web/up2k.js"
@@ -251,7 +263,7 @@
       "files": [
         {
           "bytes": 102528,
-          "elapsed_ms": 113,
+          "elapsed_ms": 39,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-m2jw-cj8v-937r/post/copyparty/web/up2k.js"
@@ -261,37 +273,55 @@
       "id": "ghsa/GHSA-m2jw-cj8v-937r/post"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium",
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 47845,
-          "elapsed_ms": 44,
-          "findings": [],
-          "flows": 0,
+          "elapsed_ms": 25,
+          "findings": [
+            "DOM XSS: location.hash -> match -> $()",
+            "DOM XSS: form.value -> split -> $()"
+          ],
+          "flows": 2,
           "path": "ghsa/GHSA-vgjm-2cpf-4g7c/pre/public/js/gogs.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.hash -> match -> $()",
+        "DOM XSS: form.value -> split -> $()"
+      ],
       "id": "ghsa/GHSA-vgjm-2cpf-4g7c/pre"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium",
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 47885,
-          "elapsed_ms": 43,
-          "findings": [],
-          "flows": 0,
+          "elapsed_ms": 25,
+          "findings": [
+            "DOM XSS: location.hash -> match -> $()",
+            "DOM XSS: form.value -> split -> $()"
+          ],
+          "flows": 2,
           "path": "ghsa/GHSA-vgjm-2cpf-4g7c/post/public/js/gogs.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.hash -> match -> $()",
+        "DOM XSS: form.value -> split -> $()"
+      ],
       "id": "ghsa/GHSA-vgjm-2cpf-4g7c/post"
     },
     {
@@ -302,28 +332,28 @@
       "files": [
         {
           "bytes": 6254,
-          "elapsed_ms": 6,
+          "elapsed_ms": 4,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-g3hc-697w-wm82/pre/js/component.js"
         },
         {
           "bytes": 922,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-g3hc-697w-wm82/pre/js/features/supportDispatches.js"
         },
         {
           "bytes": 1431,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-g3hc-697w-wm82/pre/js/features/supportFileDownloads.js"
         },
         {
           "bytes": 1070,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-g3hc-697w-wm82/pre/js/features/supportHotReloading.js"
@@ -337,7 +367,7 @@
         },
         {
           "bytes": 2479,
-          "elapsed_ms": 3,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-g3hc-697w-wm82/pre/js/features/supportLaravelEcho.js"
@@ -354,42 +384,42 @@
       "files": [
         {
           "bytes": 6486,
-          "elapsed_ms": 6,
+          "elapsed_ms": 3,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-g3hc-697w-wm82/post/js/component.js"
         },
         {
           "bytes": 1121,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-g3hc-697w-wm82/post/js/features/supportDispatches.js"
         },
         {
           "bytes": 1536,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-g3hc-697w-wm82/post/js/features/supportFileDownloads.js"
         },
         {
           "bytes": 1173,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-g3hc-697w-wm82/post/js/features/supportHotReloading.js"
         },
         {
           "bytes": 938,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-g3hc-697w-wm82/post/js/features/supportJsEvaluation.js"
         },
         {
           "bytes": 2594,
-          "elapsed_ms": 3,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-g3hc-697w-wm82/post/js/features/supportLaravelEcho.js"
@@ -406,7 +436,7 @@
       "files": [
         {
           "bytes": 18999,
-          "elapsed_ms": 21,
+          "elapsed_ms": 3,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-24x4-j6x9-rfw5/pre/src/web/assets/craftsupport/src/CraftSupportWidget.js"
@@ -423,7 +453,7 @@
       "files": [
         {
           "bytes": 19052,
-          "elapsed_ms": 21,
+          "elapsed_ms": 3,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-24x4-j6x9-rfw5/post/src/web/assets/craftsupport/src/CraftSupportWidget.js"
@@ -440,7 +470,7 @@
       "files": [
         {
           "bytes": 6435,
-          "elapsed_ms": 7,
+          "elapsed_ms": 1,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-xr7p-8q82-878q/pre/internal/event/www/script.js"
@@ -457,7 +487,7 @@
       "files": [
         {
           "bytes": 6694,
-          "elapsed_ms": 6,
+          "elapsed_ms": 1,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-xr7p-8q82-878q/post/internal/event/www/script.js"
@@ -469,6 +499,8 @@
     {
       "confidences": [
         "Medium",
+        "Medium",
+        "Medium",
         "Medium"
       ],
       "detected": true,
@@ -477,7 +509,7 @@
       "files": [
         {
           "bytes": 4649,
-          "elapsed_ms": 6,
+          "elapsed_ms": 1,
           "findings": [
             "DOM XSS: location.href -> new URL -> location.href"
           ],
@@ -486,22 +518,28 @@
         },
         {
           "bytes": 8517,
-          "elapsed_ms": 11,
+          "elapsed_ms": 2,
           "findings": [
-            "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).innerHTML"
+            "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).innerHTML",
+            "DOM XSS: location.href -> new URL -> fetch -> then -> match -> (expr).innerHTML",
+            "DOM XSS: form.value -> (expr).href"
           ],
-          "flows": 1,
+          "flows": 3,
           "path": "ghsa/GHSA-rh4r-f7f7-r99m/pre/www/links.html"
         }
       ],
       "findings": [
         "DOM XSS: location.href -> new URL -> location.href",
-        "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).innerHTML"
+        "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).innerHTML",
+        "DOM XSS: location.href -> new URL -> fetch -> then -> match -> (expr).innerHTML",
+        "DOM XSS: form.value -> (expr).href"
       ],
       "id": "ghsa/GHSA-rh4r-f7f7-r99m/pre"
     },
     {
       "confidences": [
+        "Medium",
+        "Medium",
         "Medium",
         "Medium"
       ],
@@ -511,7 +549,7 @@
       "files": [
         {
           "bytes": 4716,
-          "elapsed_ms": 6,
+          "elapsed_ms": 1,
           "findings": [
             "DOM XSS: location.href -> new URL -> location.href"
           ],
@@ -520,17 +558,21 @@
         },
         {
           "bytes": 8551,
-          "elapsed_ms": 10,
+          "elapsed_ms": 1,
           "findings": [
-            "DOM XSS: location.search -> new URLSearchParams -> get -> replace -> (expr).innerHTML"
+            "DOM XSS: location.search -> new URLSearchParams -> get -> replace -> (expr).innerHTML",
+            "DOM XSS: location.href -> new URL -> fetch -> then -> match -> (expr).innerHTML",
+            "DOM XSS: form.value -> (expr).href"
           ],
-          "flows": 1,
+          "flows": 3,
           "path": "ghsa/GHSA-rh4r-f7f7-r99m/post/www/links.html"
         }
       ],
       "findings": [
         "DOM XSS: location.href -> new URL -> location.href",
-        "DOM XSS: location.search -> new URLSearchParams -> get -> replace -> (expr).innerHTML"
+        "DOM XSS: location.search -> new URLSearchParams -> get -> replace -> (expr).innerHTML",
+        "DOM XSS: location.href -> new URL -> fetch -> then -> match -> (expr).innerHTML",
+        "DOM XSS: form.value -> (expr).href"
       ],
       "id": "ghsa/GHSA-rh4r-f7f7-r99m/post"
     },
@@ -542,7 +584,7 @@
       "files": [
         {
           "bytes": 193370,
-          "elapsed_ms": 178,
+          "elapsed_ms": 31,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-867c-p784-5q6g/pre/js/privatebin.js"
@@ -559,7 +601,7 @@
       "files": [
         {
           "bytes": 193736,
-          "elapsed_ms": 177,
+          "elapsed_ms": 40,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-867c-p784-5q6g/post/js/privatebin.js"
@@ -576,7 +618,7 @@
       "files": [
         {
           "bytes": 167601,
-          "elapsed_ms": 155,
+          "elapsed_ms": 39,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-8j72-p2wm-6738/pre/js/privatebin.js"
@@ -593,7 +635,7 @@
       "files": [
         {
           "bytes": 167765,
-          "elapsed_ms": 157,
+          "elapsed_ms": 29,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-8j72-p2wm-6738/post/js/privatebin.js"
@@ -610,21 +652,21 @@
       "files": [
         {
           "bytes": 2521,
-          "elapsed_ms": 2,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-gc5h-6jx9-q2qh/pre/src/bundle/Resources/public/js/scripts/fieldType/ezbinaryfile.js"
         },
         {
           "bytes": 5936,
-          "elapsed_ms": 5,
+          "elapsed_ms": 1,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-gc5h-6jx9-q2qh/pre/src/bundle/Resources/public/js/scripts/fieldType/ezimage.js"
         },
         {
           "bytes": 6441,
-          "elapsed_ms": 5,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-gc5h-6jx9-q2qh/pre/src/bundle/Resources/public/js/scripts/fieldType/ezmedia.js"
@@ -641,21 +683,21 @@
       "files": [
         {
           "bytes": 2621,
-          "elapsed_ms": 2,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-gc5h-6jx9-q2qh/post/src/bundle/Resources/public/js/scripts/fieldType/ezbinaryfile.js"
         },
         {
           "bytes": 6035,
-          "elapsed_ms": 5,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-gc5h-6jx9-q2qh/post/src/bundle/Resources/public/js/scripts/fieldType/ezimage.js"
         },
         {
           "bytes": 6540,
-          "elapsed_ms": 5,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "ghsa/GHSA-gc5h-6jx9-q2qh/post/src/bundle/Resources/public/js/scripts/fieldType/ezmedia.js"
@@ -665,37 +707,58 @@
       "id": "ghsa/GHSA-gc5h-6jx9-q2qh/post"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Low",
+        "Medium",
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 19346,
-          "elapsed_ms": 18,
-          "findings": [],
-          "flows": 0,
+          "elapsed_ms": 9,
+          "findings": [
+            "DOM XSS: function parameter (unverified caller) -> eval",
+            "DOM XSS: sessionStorage.__nicegui_tab_id -> window.open",
+            "DOM XSS: sessionStorage.__nicegui_tab_id -> anchor.href"
+          ],
+          "flows": 3,
           "path": "ghsa/GHSA-78qv-3mpx-9cqq/pre/nicegui/static/nicegui.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: function parameter (unverified caller) -> eval",
+        "DOM XSS: sessionStorage.__nicegui_tab_id -> window.open",
+        "DOM XSS: sessionStorage.__nicegui_tab_id -> anchor.href"
+      ],
       "id": "ghsa/GHSA-78qv-3mpx-9cqq/pre"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium",
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 19476,
-          "elapsed_ms": 17,
-          "findings": [],
-          "flows": 0,
+          "elapsed_ms": 8,
+          "findings": [
+            "DOM XSS: sessionStorage.__nicegui_tab_id -> window.open",
+            "DOM XSS: sessionStorage.__nicegui_tab_id -> anchor.href"
+          ],
+          "flows": 2,
           "path": "ghsa/GHSA-78qv-3mpx-9cqq/post/nicegui/static/nicegui.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: sessionStorage.__nicegui_tab_id -> window.open",
+        "DOM XSS: sessionStorage.__nicegui_tab_id -> anchor.href"
+      ],
       "id": "ghsa/GHSA-78qv-3mpx-9cqq/post"
     },
     {
@@ -1053,20 +1116,26 @@
       "id": "sak3y/snippet_026"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 113,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: form.value -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_027.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_027"
     },
     {
@@ -1104,20 +1173,26 @@
       "id": "sak3y/snippet_035"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 110,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: form.value -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_036.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_036"
     },
     {
@@ -1138,20 +1213,26 @@
       "id": "sak3y/snippet_037"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 110,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: form.value -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_038.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_038"
     },
     {
@@ -1172,20 +1253,26 @@
       "id": "sak3y/snippet_039"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 109,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: form.value -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_040.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_040"
     },
     {
@@ -1206,20 +1293,26 @@
       "id": "sak3y/snippet_043"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 112,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: form.value -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_044.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_044"
     },
     {
@@ -1320,20 +1413,26 @@
       "id": "sak3y/snippet_056"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 128,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: form.value -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_057.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_057"
     },
     {
@@ -1491,20 +1590,26 @@
       "id": "sak3y/snippet_073"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 114,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: form.value -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_074.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_074"
     },
     {
@@ -1525,20 +1630,26 @@
       "id": "sak3y/snippet_075"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Low"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 86,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: function parameter (unverified caller) -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_076.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: function parameter (unverified caller) -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_076"
     },
     {
@@ -1833,20 +1944,26 @@
       "id": "sak3y/snippet_107"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 111,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: form.value -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_108.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_108"
     },
     {
@@ -1867,20 +1984,26 @@
       "id": "sak3y/snippet_109"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Low"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 79,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: function parameter (unverified caller) -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_110.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: function parameter (unverified caller) -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_110"
     },
     {
@@ -1967,7 +2090,7 @@
       "files": [
         {
           "bytes": 127,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [
             "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).innerHTML"
           ],
@@ -2038,20 +2161,26 @@
       "id": "sak3y/snippet_126"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Low"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 78,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: function parameter (unverified caller) -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_127.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: function parameter (unverified caller) -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_127"
     },
     {
@@ -2182,7 +2311,7 @@
       "files": [
         {
           "bytes": 153,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "sak3y/snippet_143.js"
@@ -2255,20 +2384,26 @@
       "id": "sak3y/snippet_154"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 132,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: form.value -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_155.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_155"
     },
     {
@@ -2626,26 +2761,20 @@
       "id": "sak3y/snippet_178"
     },
     {
-      "confidences": [
-        "Medium"
-      ],
-      "detected": true,
+      "confidences": [],
+      "detected": false,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 216,
           "elapsed_ms": 0,
-          "findings": [
-            "DOM XSS: location.search -> new URLSearchParams -> get -> replace -> replace -> replace -> (expr).innerHTML"
-          ],
-          "flows": 1,
+          "findings": [],
+          "flows": 0,
           "path": "sak3y/snippet_179.js"
         }
       ],
-      "findings": [
-        "DOM XSS: location.search -> new URLSearchParams -> get -> replace -> replace -> replace -> (expr).innerHTML"
-      ],
+      "findings": [],
       "id": "sak3y/snippet_179"
     },
     {
@@ -2717,20 +2846,26 @@
       "id": "sak3y/snippet_183"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 125,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> split -> decodeURIComponent -> (expr).html"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_184.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> split -> decodeURIComponent -> (expr).html"
+      ],
       "id": "sak3y/snippet_184"
     },
     {
@@ -2774,20 +2909,26 @@
       "id": "sak3y/snippet_186"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Low"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 148,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: function parameter (unverified caller) -> container.innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_187.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: function parameter (unverified caller) -> container.innerHTML"
+      ],
       "id": "sak3y/snippet_187"
     },
     {
@@ -2860,37 +3001,49 @@
       "id": "sak3y/snippet_190"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 180,
-          "elapsed_ms": 1,
-          "findings": [],
-          "flows": 0,
+          "elapsed_ms": 0,
+          "findings": [
+            "DOM XSS: form.value -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_191.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_191"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 167,
-          "elapsed_ms": 1,
-          "findings": [],
-          "flows": 0,
+          "elapsed_ms": 0,
+          "findings": [
+            "DOM XSS: document.referrer -> new URL -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_192.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: document.referrer -> new URL -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_192"
     },
     {
@@ -2903,7 +3056,7 @@
       "files": [
         {
           "bytes": 201,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [
             "DOM XSS: location.hash -> slice -> div.innerHTML"
           ],
@@ -3096,7 +3249,7 @@
       "files": [
         {
           "bytes": 105,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [
             "DOM XSS: location.search -> new URLSearchParams -> get -> document.write"
           ],
@@ -3133,20 +3286,26 @@
       "id": "sak3y/snippet_205"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 92,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).html"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_206.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).html"
+      ],
       "id": "sak3y/snippet_206"
     },
     {
@@ -3287,20 +3446,26 @@
       "id": "sak3y/snippet_213"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 100,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).html"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_214.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).html"
+      ],
       "id": "sak3y/snippet_214"
     },
     {
@@ -3355,71 +3520,95 @@
       "id": "sak3y/snippet_217"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 82,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: form.value -> document.write"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_218.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> document.write"
+      ],
       "id": "sak3y/snippet_218"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 128,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: form.value -> (expr).outerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_219.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> (expr).outerHTML"
+      ],
       "id": "sak3y/snippet_219"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 86,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: form.value -> (expr).html"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_220.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> (expr).html"
+      ],
       "id": "sak3y/snippet_220"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 82,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: form.value -> new Function"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_221.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: form.value -> new Function"
+      ],
       "id": "sak3y/snippet_221"
     },
     {
@@ -3506,7 +3695,7 @@
       "files": [
         {
           "bytes": 140,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [
             "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).outerHTML"
           ],
@@ -3520,37 +3709,49 @@
       "id": "sak3y/snippet_226"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 108,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).html"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_227.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).html"
+      ],
       "id": "sak3y/snippet_227"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 114,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> setTimeout"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_228.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> setTimeout"
+      ],
       "id": "sak3y/snippet_228"
     },
     {
@@ -3584,7 +3785,7 @@
       "files": [
         {
           "bytes": 142,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "sak3y/snippet_230.js"
@@ -3628,71 +3829,95 @@
       "id": "sak3y/snippet_232"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Low"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 79,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: function parameter (unverified caller) -> document.write"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_233.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: function parameter (unverified caller) -> document.write"
+      ],
       "id": "sak3y/snippet_233"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Low"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 95,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: function parameter (unverified caller) -> (expr).outerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_234.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: function parameter (unverified caller) -> (expr).outerHTML"
+      ],
       "id": "sak3y/snippet_234"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Low"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 53,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: function parameter (unverified caller) -> (expr).html"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_235.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: function parameter (unverified caller) -> (expr).html"
+      ],
       "id": "sak3y/snippet_235"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Low"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 113,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: function parameter (unverified caller) -> insertAdjacentHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_236.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: function parameter (unverified caller) -> insertAdjacentHTML"
+      ],
       "id": "sak3y/snippet_236"
     },
     {
@@ -3793,20 +4018,26 @@
       "id": "sak3y/snippet_241"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 67,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.hash -> slice -> (expr).html"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_242.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.hash -> slice -> (expr).html"
+      ],
       "id": "sak3y/snippet_242"
     },
     {
@@ -3867,54 +4098,72 @@
       "id": "sak3y/snippet_245"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Low"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 78,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: function parameter (unverified caller) -> document.write"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_246.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: function parameter (unverified caller) -> document.write"
+      ],
       "id": "sak3y/snippet_246"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Low"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 66,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: function parameter (unverified caller) -> (expr).html"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_247.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: function parameter (unverified caller) -> (expr).html"
+      ],
       "id": "sak3y/snippet_247"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Low"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 116,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: function parameter (unverified caller) -> insertAdjacentHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_248.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: function parameter (unverified caller) -> insertAdjacentHTML"
+      ],
       "id": "sak3y/snippet_248"
     },
     {
@@ -3975,20 +4224,26 @@
       "id": "sak3y/snippet_251"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 112,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).html"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_252.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).html"
+      ],
       "id": "sak3y/snippet_252"
     },
     {
@@ -4049,20 +4304,26 @@
       "id": "sak3y/snippet_255"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 61,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: document.referrer -> (expr).html"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_256.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: document.referrer -> (expr).html"
+      ],
       "id": "sak3y/snippet_256"
     },
     {
@@ -4157,71 +4418,95 @@
       "id": "sak3y/snippet_261"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 114,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).href"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_262.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).href"
+      ],
       "id": "sak3y/snippet_262"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 130,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> setAttribute(href)"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_263.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> setAttribute(href)"
+      ],
       "id": "sak3y/snippet_263"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 169,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> a.href"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_264.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> a.href"
+      ],
       "id": "sak3y/snippet_264"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 91,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.hash -> slice -> (expr).href"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_265.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.hash -> slice -> (expr).href"
+      ],
       "id": "sak3y/snippet_265"
     },
     {
@@ -4242,71 +4527,95 @@
       "id": "sak3y/snippet_266"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 164,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).href"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_267.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).href"
+      ],
       "id": "sak3y/snippet_267"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 191,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> new URL -> (expr).href"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_268.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> new URL -> (expr).href"
+      ],
       "id": "sak3y/snippet_268"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 192,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).href"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_269.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).href"
+      ],
       "id": "sak3y/snippet_269"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 125,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> encodeURI -> (expr).href"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_270.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> encodeURI -> (expr).href"
+      ],
       "id": "sak3y/snippet_270"
     },
     {
@@ -4543,20 +4852,26 @@
       "id": "sak3y/snippet_283"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 120,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).srcdoc"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_284.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).srcdoc"
+      ],
       "id": "sak3y/snippet_284"
     },
     {
@@ -4583,20 +4898,26 @@
       "id": "sak3y/snippet_285"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 135,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.hash -> slice -> f.srcdoc"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_286.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.hash -> slice -> f.srcdoc"
+      ],
       "id": "sak3y/snippet_286"
     },
     {
@@ -4851,37 +5172,49 @@
       "id": "sak3y/snippet_299"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 94,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> setTimeout"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_300.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> setTimeout"
+      ],
       "id": "sak3y/snippet_300"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 96,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: location.search -> new URLSearchParams -> get -> setInterval"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_301.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: location.search -> new URLSearchParams -> get -> setInterval"
+      ],
       "id": "sak3y/snippet_301"
     },
     {
@@ -5106,71 +5439,95 @@
       "id": "sak3y/snippet_314"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 121,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: localStorage -> getItem -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_315.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: localStorage -> getItem -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_315"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 113,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: localStorage -> getItem -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_316.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: localStorage -> getItem -> (expr).innerHTML"
+      ],
       "id": "sak3y/snippet_316"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 123,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: localStorage -> getItem -> document.write"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_317.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: localStorage -> getItem -> document.write"
+      ],
       "id": "sak3y/snippet_317"
     },
     {
-      "confidences": [],
-      "detected": false,
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
       "error": null,
       "evaluable": true,
       "files": [
         {
           "bytes": 82,
           "elapsed_ms": 0,
-          "findings": [],
-          "flows": 0,
+          "findings": [
+            "DOM XSS: sessionStorage -> getItem -> (expr).html"
+          ],
+          "flows": 1,
           "path": "sak3y/snippet_318.js"
         }
       ],
-      "findings": [],
+      "findings": [
+        "DOM XSS: sessionStorage -> getItem -> (expr).html"
+      ],
       "id": "sak3y/snippet_318"
     },
     {
@@ -5354,7 +5711,7 @@
       "files": [
         {
           "bytes": 268,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [
             "DOM XSS: location -> new URL -> get -> replace -> uganda.innerHTML"
           ],
@@ -5518,6 +5875,7 @@
     },
     {
       "confidences": [
+        "Medium",
         "Medium"
       ],
       "detected": true,
@@ -5528,84 +5886,18 @@
           "bytes": 329,
           "elapsed_ms": 0,
           "findings": [
-            "DOM XSS: location -> new URL -> get -> replace -> template.innerHTML"
+            "DOM XSS: location -> new URL -> get -> replace -> template.innerHTML",
+            "DOM XSS: location -> new URL -> get -> replace -> pwnme.innerHTML"
           ],
-          "flows": 1,
+          "flows": 2,
           "path": "pwnfunction/challenges/area-51.html"
         }
       ],
       "findings": [
-        "DOM XSS: location -> new URL -> get -> replace -> template.innerHTML"
+        "DOM XSS: location -> new URL -> get -> replace -> template.innerHTML",
+        "DOM XSS: location -> new URL -> get -> replace -> pwnme.innerHTML"
       ],
       "id": "pwnfunction/challenges/area-51"
-    },
-    {
-      "confidences": [],
-      "detected": false,
-      "error": null,
-      "evaluable": true,
-      "files": [
-        {
-          "bytes": 1541,
-          "elapsed_ms": 3,
-          "findings": [],
-          "flows": 0,
-          "path": "pwnfunction/challenges/bourne.html"
-        }
-      ],
-      "findings": [],
-      "id": "pwnfunction/challenges/bourne"
-    },
-    {
-      "confidences": [],
-      "detected": false,
-      "error": null,
-      "evaluable": true,
-      "files": [
-        {
-          "bytes": 1416,
-          "elapsed_ms": 1,
-          "findings": [],
-          "flows": 0,
-          "path": "pwnfunction/challenges/ded.html"
-        }
-      ],
-      "findings": [],
-      "id": "pwnfunction/challenges/ded"
-    },
-    {
-      "confidences": [],
-      "detected": false,
-      "error": null,
-      "evaluable": true,
-      "files": [
-        {
-          "bytes": 1027,
-          "elapsed_ms": 1,
-          "findings": [],
-          "flows": 0,
-          "path": "pwnfunction/challenges/keanu.html"
-        }
-      ],
-      "findings": [],
-      "id": "pwnfunction/challenges/keanu"
-    },
-    {
-      "confidences": [],
-      "detected": false,
-      "error": null,
-      "evaluable": true,
-      "files": [
-        {
-          "bytes": 1872,
-          "elapsed_ms": 3,
-          "findings": [],
-          "flows": 0,
-          "path": "pwnfunction/challenges/me-and-the-bois.html"
-        }
-      ],
-      "findings": [],
-      "id": "pwnfunction/challenges/me-and-the-bois"
     },
     {
       "confidences": [
@@ -5616,18 +5908,92 @@
       "evaluable": true,
       "files": [
         {
-          "bytes": 1844,
-          "elapsed_ms": 3,
+          "bytes": 1541,
+          "elapsed_ms": 0,
           "findings": [
-            "DOM XSS: location -> new URL -> get -> escape -> document.write"
+            "DOM XSS: location -> new URL -> get -> bootstrapAlert -> document.write"
           ],
           "flows": 1,
-          "path": "pwnfunction/challenges/ww3.html"
+          "path": "pwnfunction/challenges/bourne.html"
         }
       ],
       "findings": [
-        "DOM XSS: location -> new URL -> get -> escape -> document.write"
+        "DOM XSS: location -> new URL -> get -> bootstrapAlert -> document.write"
       ],
+      "id": "pwnfunction/challenges/bourne"
+    },
+    {
+      "confidences": [],
+      "detected": false,
+      "error": null,
+      "evaluable": true,
+      "files": [
+        {
+          "bytes": 1416,
+          "elapsed_ms": 0,
+          "findings": [],
+          "flows": 0,
+          "path": "pwnfunction/challenges/ded.html"
+        }
+      ],
+      "findings": [],
+      "id": "pwnfunction/challenges/ded"
+    },
+    {
+      "confidences": [
+        "Medium"
+      ],
+      "detected": true,
+      "error": null,
+      "evaluable": true,
+      "files": [
+        {
+          "bytes": 1027,
+          "elapsed_ms": 0,
+          "findings": [
+            "DOM XSS: location -> new URL -> get -> (expr).html"
+          ],
+          "flows": 1,
+          "path": "pwnfunction/challenges/keanu.html"
+        }
+      ],
+      "findings": [
+        "DOM XSS: location -> new URL -> get -> (expr).html"
+      ],
+      "id": "pwnfunction/challenges/keanu"
+    },
+    {
+      "confidences": [],
+      "detected": false,
+      "error": null,
+      "evaluable": true,
+      "files": [
+        {
+          "bytes": 1872,
+          "elapsed_ms": 0,
+          "findings": [],
+          "flows": 0,
+          "path": "pwnfunction/challenges/me-and-the-bois.html"
+        }
+      ],
+      "findings": [],
+      "id": "pwnfunction/challenges/me-and-the-bois"
+    },
+    {
+      "confidences": [],
+      "detected": false,
+      "error": null,
+      "evaluable": true,
+      "files": [
+        {
+          "bytes": 1844,
+          "elapsed_ms": 0,
+          "findings": [],
+          "flows": 0,
+          "path": "pwnfunction/challenges/ww3.html"
+        }
+      ],
+      "findings": [],
       "id": "pwnfunction/challenges/ww3"
     },
     {
@@ -5640,7 +6006,7 @@
       "files": [
         {
           "bytes": 502,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "domdig/attributes.html"
@@ -5679,7 +6045,7 @@
         },
         {
           "bytes": 1720,
-          "elapsed_ms": 2,
+          "elapsed_ms": 1,
           "findings": [],
           "flows": 0,
           "path": "domdig/deep.html"
@@ -5709,7 +6075,7 @@
         },
         {
           "bytes": 1123,
-          "elapsed_ms": 2,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "domdig/fetch.html"
@@ -5740,7 +6106,7 @@
         },
         {
           "bytes": 905,
-          "elapsed_ms": 1,
+          "elapsed_ms": 0,
           "findings": [
             "DOM XSS: location.href -> split -> location.href"
           ],
@@ -5786,6 +6152,7 @@
     },
     {
       "confidences": [
+        "Medium",
         "Medium"
       ],
       "detected": true,
@@ -5803,14 +6170,17 @@
         },
         {
           "bytes": 423,
-          "elapsed_ms": 1,
-          "findings": [],
-          "flows": 0,
+          "elapsed_ms": 0,
+          "findings": [
+            "DOM XSS: event.data -> stringify -> (expr).innerHTML"
+          ],
+          "flows": 1,
           "path": "domdig/postmessage-frame.html"
         }
       ],
       "findings": [
-        "DOM XSS: location.href -> split -> location.href"
+        "DOM XSS: location.href -> split -> location.href",
+        "DOM XSS: event.data -> stringify -> (expr).innerHTML"
       ],
       "id": "domdig/postmessage-frame.html"
     },
@@ -5893,7 +6263,7 @@
         },
         {
           "bytes": 1727,
-          "elapsed_ms": 3,
+          "elapsed_ms": 0,
           "findings": [],
           "flows": 0,
           "path": "domdig/xhr.html"
@@ -5912,7 +6282,7 @@
       "files": [
         {
           "bytes": 285314,
-          "elapsed_ms": 223,
+          "elapsed_ms": 44,
           "findings": [],
           "flows": 0,
           "path": "npm/jquery@3.7.1/dist/jquery.js"
@@ -5929,7 +6299,7 @@
       "files": [
         {
           "bytes": 544098,
-          "elapsed_ms": 523,
+          "elapsed_ms": 99,
           "findings": [],
           "flows": 0,
           "path": "npm/lodash@4.17.21/lodash.js"
@@ -5946,7 +6316,7 @@
       "files": [
         {
           "bytes": 68778,
-          "elapsed_ms": 77,
+          "elapsed_ms": 23,
           "findings": [],
           "flows": 0,
           "path": "npm/underscore@1.13.7/underscore-umd.js"
@@ -5963,7 +6333,7 @@
       "files": [
         {
           "bytes": 176435,
-          "elapsed_ms": 146,
+          "elapsed_ms": 53,
           "findings": [],
           "flows": 0,
           "path": "npm/moment@2.30.1/moment.js"
@@ -5980,7 +6350,7 @@
       "files": [
         {
           "bytes": 80390,
-          "elapsed_ms": 79,
+          "elapsed_ms": 17,
           "findings": [],
           "flows": 0,
           "path": "npm/backbone@1.6.0/backbone.js"
@@ -5997,7 +6367,7 @@
       "files": [
         {
           "bytes": 202012,
-          "elapsed_ms": 180,
+          "elapsed_ms": 30,
           "findings": [],
           "flows": 0,
           "path": "npm/handlebars@4.7.8/dist/handlebars.js"
@@ -6014,7 +6384,7 @@
       "files": [
         {
           "bytes": 25124,
-          "elapsed_ms": 22,
+          "elapsed_ms": 3,
           "findings": [],
           "flows": 0,
           "path": "npm/mustache@4.2.0/mustache.js"
@@ -6031,7 +6401,7 @@
       "files": [
         {
           "bytes": 102765,
-          "elapsed_ms": 90,
+          "elapsed_ms": 16,
           "findings": [],
           "flows": 0,
           "path": "npm/marked@4.3.0/lib/marked.umd.js"
@@ -6048,7 +6418,7 @@
       "files": [
         {
           "bytes": 67137,
-          "elapsed_ms": 71,
+          "elapsed_ms": 16,
           "findings": [],
           "flows": 0,
           "path": "npm/dompurify@3.1.6/dist/purify.js"
@@ -6065,7 +6435,7 @@
       "files": [
         {
           "bytes": 207819,
-          "elapsed_ms": 231,
+          "elapsed_ms": 57,
           "findings": [],
           "flows": 0,
           "path": "npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.js"
@@ -6082,7 +6452,7 @@
       "files": [
         {
           "bytes": 145668,
-          "elapsed_ms": 128,
+          "elapsed_ms": 31,
           "findings": [],
           "flows": 0,
           "path": "npm/axios@1.7.7/dist/axios.js"
@@ -6099,7 +6469,7 @@
       "files": [
         {
           "bytes": 525616,
-          "elapsed_ms": 458,
+          "elapsed_ms": 132,
           "findings": [],
           "flows": 0,
           "path": "npm/vue@3.4.38/dist/vue.global.js"
@@ -6116,7 +6486,7 @@
       "files": [
         {
           "bytes": 109931,
-          "elapsed_ms": 94,
+          "elapsed_ms": 13,
           "findings": [],
           "flows": 0,
           "path": "npm/react@18.3.1/umd/react.development.js"
@@ -6133,7 +6503,7 @@
       "files": [
         {
           "bytes": 1080227,
-          "elapsed_ms": 1059,
+          "elapsed_ms": 383,
           "findings": [],
           "flows": 0,
           "path": "npm/react-dom@18.3.1/umd/react-dom.development.js"
@@ -6150,7 +6520,7 @@
       "files": [
         {
           "bytes": 108883,
-          "elapsed_ms": 101,
+          "elapsed_ms": 57,
           "findings": [],
           "flows": 0,
           "path": "npm/alpinejs@3.14.1/dist/cdn.js"
@@ -6167,7 +6537,7 @@
       "files": [
         {
           "bytes": 160809,
-          "elapsed_ms": 125,
+          "elapsed_ms": 49,
           "findings": [],
           "flows": 0,
           "path": "npm/htmx.org@2.0.2/dist/htmx.js"
@@ -6184,7 +6554,7 @@
       "files": [
         {
           "bytes": 587043,
-          "elapsed_ms": 696,
+          "elapsed_ms": 272,
           "findings": [],
           "flows": 0,
           "path": "npm/d3@7.9.0/dist/d3.js"
@@ -6201,7 +6571,7 @@
       "files": [
         {
           "bytes": 205475,
-          "elapsed_ms": 262,
+          "elapsed_ms": 79,
           "findings": [],
           "flows": 0,
           "path": "npm/chart.js@4.4.4/dist/chart.umd.js"
@@ -6218,7 +6588,7 @@
       "files": [
         {
           "bytes": 26807,
-          "elapsed_ms": 39,
+          "elapsed_ms": 5,
           "findings": [],
           "flows": 0,
           "path": "npm/clipboard@2.0.11/dist/clipboard.js"
@@ -6235,7 +6605,7 @@
       "files": [
         {
           "bytes": 173566,
-          "elapsed_ms": 217,
+          "elapsed_ms": 30,
           "findings": [],
           "flows": 0,
           "path": "npm/select2@4.0.13/dist/js/select2.full.js"
@@ -6252,7 +6622,7 @@
       "files": [
         {
           "bytes": 450229,
-          "elapsed_ms": 466,
+          "elapsed_ms": 80,
           "findings": [],
           "flows": 0,
           "path": "npm/leaflet@1.9.4/dist/leaflet-src.js"
@@ -6269,7 +6639,7 @@
       "files": [
         {
           "bytes": 188161,
-          "elapsed_ms": 269,
+          "elapsed_ms": 65,
           "findings": [],
           "flows": 0,
           "path": "npm/validator@13.12.0/validator.js"
@@ -6286,7 +6656,7 @@
       "files": [
         {
           "bytes": 4189,
-          "elapsed_ms": 4,
+          "elapsed_ms": 1,
           "findings": [],
           "flows": 0,
           "path": "npm/js-cookie@3.0.5/dist/js.cookie.js"
@@ -6303,7 +6673,7 @@
       "files": [
         {
           "bytes": 162615,
-          "elapsed_ms": 170,
+          "elapsed_ms": 28,
           "findings": [],
           "flows": 0,
           "path": "npm/sweetalert2@11.14.0/dist/sweetalert2.all.js"
@@ -6320,7 +6690,7 @@
       "files": [
         {
           "bytes": 377684,
-          "elapsed_ms": 380,
+          "elapsed_ms": 68,
           "findings": [],
           "flows": 0,
           "path": "npm/datatables.net@2.1.5/js/dataTables.js"
@@ -6337,7 +6707,7 @@
       "files": [
         {
           "bytes": 31759,
-          "elapsed_ms": 28,
+          "elapsed_ms": 5,
           "findings": [],
           "flows": 0,
           "path": "npm/page@1.11.6/page.js"
@@ -6354,7 +6724,7 @@
       "files": [
         {
           "bytes": 24622,
-          "elapsed_ms": 21,
+          "elapsed_ms": 3,
           "findings": [],
           "flows": 0,
           "path": "npm/history@5.3.0/umd/history.development.js"
@@ -6371,7 +6741,7 @@
       "files": [
         {
           "bytes": 162295,
-          "elapsed_ms": 168,
+          "elapsed_ms": 26,
           "findings": [],
           "flows": 0,
           "path": "npm/vue-router@4.4.3/dist/vue-router.global.js"
@@ -6381,7 +6751,7 @@
       "id": "npm/vue-router@4.4.3"
     }
   ],
-  "commit": "3787a4342fc96766ac60b961c33e04f23284b53d",
+  "commit": "224a8ac84e37ab821b68e3c789ad2c36e3c7f439",
   "corpus": "external-corpus-v1",
   "mode": "static registry (ExtractorRegistry::with_defaults), per file, release build"
 }

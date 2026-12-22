@@ -22,8 +22,29 @@
 //!      `document.URL`/`documentURI`/`baseURI`, `postMessage` handler
 //!      `event.data`) and conditional (`document.cookie`/`referrer`,
 //!      `window.name`, `localStorage`/`sessionStorage` reads,
-//!      `history.state`). Direct source → sink flows are `High`
-//!      confidence; laundered values and conditional sources are `Medium`.
+//!      `history.state`, and recognizable form-value reads seeded as
+//!      `form.value`, PR3 #72: `document.getElementById(…)`/
+//!      `querySelector(…)`/`querySelectorAll(…)[i]` `.value`,
+//!      `document.forms[…].elements[…].value`, `form.<field>.value`
+//!      on a form-named binding, `event.target.value` inside a
+//!      `submit`/`input`/`change` handler, `FormData.get(…)`, and
+//!      jQuery `$(…).val()` getter — never a generic `config.value`;
+//!      and JSX-gated component props seeded as `component.prop`,
+//!      PR3 #74: `props.*`, destructured props and `this.props.*`
+//!      only in a capitalized/JSX-returning/`memo`/`forwardRef`
+//!      component or a `Component` subclass — never a plain
+//!      utility's `props` parameter), and unverified (`function
+//!      parameter (unverified caller)`, PR3 #76: the parameter of a
+//!      top-level/exported function never called or referenced in
+//!      its own file, whose external caller may feed it anything;
+//!      nested functions, callbacks, object/class methods and
+//!      module-private dead code in an ESM/CommonJS file are not
+//!      candidates, and an in-file call — even with literals, even
+//!      when the function is also exported — disqualifies it).
+//!      Direct source → sink flows are `High`
+//!      confidence; laundered values and conditional sources are `Medium`;
+//!      unverified-caller flows are `Low` and are measured separately
+//!      from verified flows, never pooled with them.
 //!    - **Sinks:** assignment to `.innerHTML`/`.outerHTML`/`.srcdoc`,
 //!      `document.write(`/`writeln(`, `eval(`, `new Function(`,
 //!      string `setTimeout`/`setInterval`, `.insertAdjacentHTML(`,
@@ -70,9 +91,19 @@
 //! paths, computed dispatch on a known owner (`handlers[type](x)`,
 //! union with degraded confidence) and unique method names on unknown
 //! receivers, within one file and across explicit module imports.
+//! A parameter captured by an invoked nested closure (callback
+//! argument, `on*` handler, IIFE, inner binding called by name)
+//! counts as reaching that closure's sinks (PR3 #75), as does a
+//! parameter read through `arguments[i]` or passed through an
+//! array-literal spread call; a known local callable never falls
+//! back to unknown-call propagation, so a pure mutual-recursion
+//! cycle invents no return flow.
 //! Async summaries materialise on `await`/`.then`; generators, `this.*`
-//! state across methods, captured mutable outer state and unknown
-//! callbacks are not modeled, and an unknown call's result is
+//! state across methods, captured mutable outer state, returned
+//! closures and callbacks that are only stored are not modeled, a
+//! renamed component parameter
+//! (`function Card(p)`) does not seed `component.prop`, and an
+//! unknown call's result is
 //! conservatively tainted when an argument is. Traced flows carry a
 //! calibrated, explainable confidence score (TECH-11) whose level
 //! preserves the historical High/Medium rule.

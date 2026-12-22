@@ -1,5 +1,5 @@
 {
- "detector_commit": "3787a4342fc96766ac60b961c33e04f23284b53d",
+ "detector_commit": "224a8ac84e37ab821b68e3c789ad2c36e3c7f439",
  "mode": "static registry (ExtractorRegistry::with_defaults), per file, release build",
  "cases": 331,
  "by_source": {
@@ -19,6 +19,221 @@
    "recall_ci95": [
     0.0715,
     0.5907
+   ],
+   "fpr": null,
+   "fpr_ci95": null,
+   "cases": 9,
+   "not_evaluable": 0
+  },
+  "ghsa": {
+   "tp": 4,
+   "fp": 0,
+   "fn": 11,
+   "tn": 0,
+   "positives": 15,
+   "negatives": 0,
+   "precision": 1.0,
+   "precision_ci95": [
+    0.5101,
+    1.0
+   ],
+   "recall": 0.2667,
+   "recall_ci95": [
+    0.109,
+    0.5195
+   ],
+   "fpr": null,
+   "fpr_ci95": null,
+   "cases": 30,
+   "not_evaluable": 0
+  },
+  "npm": {
+   "tp": 0,
+   "fp": 0,
+   "fn": 0,
+   "tn": 0,
+   "positives": 0,
+   "negatives": 0,
+   "precision": null,
+   "precision_ci95": null,
+   "recall": null,
+   "recall_ci95": null,
+   "fpr": null,
+   "fpr_ci95": null,
+   "cases": 28,
+   "not_evaluable": 0
+  },
+  "pwnfunction": {
+   "tp": 9,
+   "fp": 0,
+   "fn": 5,
+   "tn": 0,
+   "positives": 14,
+   "negatives": 0,
+   "precision": 1.0,
+   "precision_ci95": [
+    0.7008,
+    1.0
+   ],
+   "recall": 0.6429,
+   "recall_ci95": [
+    0.3876,
+    0.8366
+   ],
+   "fpr": null,
+   "fpr_ci95": null,
+   "cases": 14,
+   "not_evaluable": 0
+  },
+  "sak3y": {
+   "tp": 102,
+   "fp": 2,
+   "fn": 22,
+   "tn": 124,
+   "positives": 124,
+   "negatives": 126,
+   "precision": 0.9808,
+   "precision_ci95": [
+    0.9326,
+    0.9947
+   ],
+   "recall": 0.8226,
+   "recall_ci95": [
+    0.746,
+    0.8798
+   ],
+   "fpr": 0.0159,
+   "fpr_ci95": [
+    0.0044,
+    0.056
+   ],
+   "cases": 250,
+   "not_evaluable": 0
+  }
+ },
+ "by_source_verified": {
+  "domdig": {
+   "tp": 2,
+   "fp": 0,
+   "fn": 6,
+   "tn": 0,
+   "positives": 8,
+   "negatives": 0,
+   "precision": 1.0,
+   "precision_ci95": [
+    0.3424,
+    1.0
+   ],
+   "recall": 0.25,
+   "recall_ci95": [
+    0.0715,
+    0.5907
+   ],
+   "fpr": null,
+   "fpr_ci95": null,
+   "cases": 9,
+   "not_evaluable": 0
+  },
+  "ghsa": {
+   "tp": 4,
+   "fp": 0,
+   "fn": 11,
+   "tn": 0,
+   "positives": 15,
+   "negatives": 0,
+   "precision": 1.0,
+   "precision_ci95": [
+    0.5101,
+    1.0
+   ],
+   "recall": 0.2667,
+   "recall_ci95": [
+    0.109,
+    0.5195
+   ],
+   "fpr": null,
+   "fpr_ci95": null,
+   "cases": 30,
+   "not_evaluable": 0
+  },
+  "npm": {
+   "tp": 0,
+   "fp": 0,
+   "fn": 0,
+   "tn": 0,
+   "positives": 0,
+   "negatives": 0,
+   "precision": null,
+   "precision_ci95": null,
+   "recall": null,
+   "recall_ci95": null,
+   "fpr": null,
+   "fpr_ci95": null,
+   "cases": 28,
+   "not_evaluable": 0
+  },
+  "pwnfunction": {
+   "tp": 9,
+   "fp": 0,
+   "fn": 5,
+   "tn": 0,
+   "positives": 14,
+   "negatives": 0,
+   "precision": 1.0,
+   "precision_ci95": [
+    0.7008,
+    1.0
+   ],
+   "recall": 0.6429,
+   "recall_ci95": [
+    0.3876,
+    0.8366
+   ],
+   "fpr": null,
+   "fpr_ci95": null,
+   "cases": 14,
+   "not_evaluable": 0
+  },
+  "sak3y": {
+   "tp": 102,
+   "fp": 2,
+   "fn": 22,
+   "tn": 124,
+   "positives": 124,
+   "negatives": 126,
+   "precision": 0.9808,
+   "precision_ci95": [
+    0.9326,
+    0.9947
+   ],
+   "recall": 0.8226,
+   "recall_ci95": [
+    0.746,
+    0.8798
+   ],
+   "fpr": 0.0159,
+   "fpr_ci95": [
+    0.0044,
+    0.056
+   ],
+   "cases": 250,
+   "not_evaluable": 0
+  }
+ },
+ "by_source_unverified": {
+  "domdig": {
+   "tp": 0,
+   "fp": 0,
+   "fn": 8,
+   "tn": 0,
+   "positives": 8,
+   "negatives": 0,
+   "precision": null,
+   "precision_ci95": null,
+   "recall": 0.0,
+   "recall_ci95": [
+    0.0,
+    0.3244
    ],
    "fpr": null,
    "fpr_ci95": null,
@@ -64,21 +279,18 @@
    "not_evaluable": 0
   },
   "pwnfunction": {
-   "tp": 8,
+   "tp": 0,
    "fp": 0,
-   "fn": 6,
+   "fn": 14,
    "tn": 0,
    "positives": 14,
    "negatives": 0,
-   "precision": 1.0,
-   "precision_ci95": [
-    0.6756,
-    1.0
-   ],
-   "recall": 0.5714,
+   "precision": null,
+   "precision_ci95": null,
+   "recall": 0.0,
    "recall_ci95": [
-    0.3259,
-    0.7862
+    0.0,
+    0.2153
    ],
    "fpr": null,
    "fpr_ci95": null,
@@ -86,26 +298,135 @@
    "not_evaluable": 0
   },
   "sak3y": {
-   "tp": 65,
-   "fp": 1,
-   "fn": 59,
-   "tn": 125,
+   "tp": 11,
+   "fp": 0,
+   "fn": 113,
+   "tn": 126,
    "positives": 124,
    "negatives": 126,
-   "precision": 0.9848,
+   "precision": 1.0,
    "precision_ci95": [
-    0.919,
-    0.9973
+    0.7412,
+    1.0
    ],
-   "recall": 0.5242,
+   "recall": 0.0887,
    "recall_ci95": [
-    0.4369,
-    0.61
+    0.0503,
+    0.1519
    ],
-   "fpr": 0.0079,
+   "fpr": 0.0,
    "fpr_ci95": [
-    0.0014,
-    0.0436
+    0.0,
+    0.0296
+   ],
+   "cases": 250,
+   "not_evaluable": 0
+  }
+ },
+ "by_source_any": {
+  "domdig": {
+   "tp": 2,
+   "fp": 0,
+   "fn": 6,
+   "tn": 0,
+   "positives": 8,
+   "negatives": 0,
+   "precision": 1.0,
+   "precision_ci95": [
+    0.3424,
+    1.0
+   ],
+   "recall": 0.25,
+   "recall_ci95": [
+    0.0715,
+    0.5907
+   ],
+   "fpr": null,
+   "fpr_ci95": null,
+   "cases": 9,
+   "not_evaluable": 0
+  },
+  "ghsa": {
+   "tp": 4,
+   "fp": 0,
+   "fn": 11,
+   "tn": 0,
+   "positives": 15,
+   "negatives": 0,
+   "precision": 1.0,
+   "precision_ci95": [
+    0.5101,
+    1.0
+   ],
+   "recall": 0.2667,
+   "recall_ci95": [
+    0.109,
+    0.5195
+   ],
+   "fpr": null,
+   "fpr_ci95": null,
+   "cases": 30,
+   "not_evaluable": 0
+  },
+  "npm": {
+   "tp": 0,
+   "fp": 0,
+   "fn": 0,
+   "tn": 0,
+   "positives": 0,
+   "negatives": 0,
+   "precision": null,
+   "precision_ci95": null,
+   "recall": null,
+   "recall_ci95": null,
+   "fpr": null,
+   "fpr_ci95": null,
+   "cases": 28,
+   "not_evaluable": 0
+  },
+  "pwnfunction": {
+   "tp": 9,
+   "fp": 0,
+   "fn": 5,
+   "tn": 0,
+   "positives": 14,
+   "negatives": 0,
+   "precision": 1.0,
+   "precision_ci95": [
+    0.7008,
+    1.0
+   ],
+   "recall": 0.6429,
+   "recall_ci95": [
+    0.3876,
+    0.8366
+   ],
+   "fpr": null,
+   "fpr_ci95": null,
+   "cases": 14,
+   "not_evaluable": 0
+  },
+  "sak3y": {
+   "tp": 113,
+   "fp": 2,
+   "fn": 11,
+   "tn": 124,
+   "positives": 124,
+   "negatives": 126,
+   "precision": 0.9826,
+   "precision_ci95": [
+    0.9388,
+    0.9952
+   ],
+   "recall": 0.9113,
+   "recall_ci95": [
+    0.8481,
+    0.9497
+   ],
+   "fpr": 0.0159,
+   "fpr_ci95": [
+    0.0044,
+    0.056
    ],
    "cases": 250,
    "not_evaluable": 0
@@ -131,13 +452,6 @@
    "expected": "html",
    "findings": [
     "DOM XSS: location.href -> split -> location.href",
-    "DOM XSS: location.href -> split -> location.href"
-   ]
-  },
-  {
-   "id": "domdig/postmessage-frame.html",
-   "expected": "html",
-   "findings": [
     "DOM XSS: location.href -> split -> location.href"
    ]
   },
@@ -168,497 +482,288 @@
    "id": "ghsa/GHSA-w937-fg2h-xhq2/pre",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "ghsa/GHSA-j5mf-6rh3-rhgg/pre",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "ghsa/GHSA-hhqj-cfjx-vj25/pre",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "ghsa/GHSA-xvg9-69gf-fjrf/pre",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
-   "id": "ghsa/GHSA-9q4r-x2hj-jmvr/pre",
-   "label": "positive",
-   "detected": false,
-   "findings": []
+   "id": "ghsa/GHSA-9q4r-x2hj-jmvr/post",
+   "label": "fixed",
+   "detected": true,
+   "detected_unverified": false,
+   "detected_any": true,
+   "findings": [
+    "DOM XSS: location.href -> split -> setAttribute(srcdoc)"
+   ]
   },
   {
    "id": "ghsa/GHSA-m2jw-cj8v-937r/pre",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
-   "id": "ghsa/GHSA-vgjm-2cpf-4g7c/pre",
-   "label": "positive",
-   "detected": false,
-   "findings": []
+   "id": "ghsa/GHSA-vgjm-2cpf-4g7c/post",
+   "label": "fixed",
+   "detected": true,
+   "detected_unverified": false,
+   "detected_any": true,
+   "findings": [
+    "DOM XSS: location.hash -> match -> $()",
+    "DOM XSS: form.value -> split -> $()"
+   ]
   },
   {
    "id": "ghsa/GHSA-g3hc-697w-wm82/pre",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "ghsa/GHSA-24x4-j6x9-rfw5/pre",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "ghsa/GHSA-xr7p-8q82-878q/pre",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "ghsa/GHSA-rh4r-f7f7-r99m/post",
    "label": "fixed",
    "detected": true,
+   "detected_unverified": false,
+   "detected_any": true,
    "findings": [
     "DOM XSS: location.href -> new URL -> location.href",
-    "DOM XSS: location.search -> new URLSearchParams -> get -> replace -> (expr).innerHTML"
+    "DOM XSS: location.search -> new URLSearchParams -> get -> replace -> (expr).innerHTML",
+    "DOM XSS: location.href -> new URL -> fetch -> then -> match -> (expr).innerHTML"
    ]
   },
   {
    "id": "ghsa/GHSA-867c-p784-5q6g/pre",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "ghsa/GHSA-8j72-p2wm-6738/pre",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "ghsa/GHSA-gc5h-6jx9-q2qh/pre",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
-   "id": "ghsa/GHSA-78qv-3mpx-9cqq/pre",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_027",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_036",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_038",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_040",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_044",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_057",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_074",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_076",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_108",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_110",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_127",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_155",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_179",
-   "label": "negative",
+   "id": "ghsa/GHSA-78qv-3mpx-9cqq/post",
+   "label": "fixed",
    "detected": true,
+   "detected_unverified": false,
+   "detected_any": true,
    "findings": [
-    "DOM XSS: location.search -> new URLSearchParams -> get -> replace -> replace -> replace -> (expr).innerHTML"
+    "DOM XSS: sessionStorage.__nicegui_tab_id -> window.open",
+    "DOM XSS: sessionStorage.__nicegui_tab_id -> anchor.href"
    ]
-  },
-  {
-   "id": "sak3y/snippet_184",
-   "label": "positive",
-   "detected": false,
-   "findings": []
   },
   {
    "id": "sak3y/snippet_186",
    "label": "positive",
    "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_187",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_191",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_192",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_206",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_214",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_218",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_219",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_220",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_221",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_227",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_228",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_233",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_234",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_235",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_236",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_242",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_246",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_247",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_248",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_252",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_256",
-   "label": "positive",
-   "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "sak3y/snippet_260",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
-   "id": "sak3y/snippet_262",
-   "label": "positive",
-   "detected": false,
-   "findings": []
+   "id": "sak3y/snippet_267",
+   "label": "negative",
+   "detected": true,
+   "detected_unverified": false,
+   "detected_any": true,
+   "findings": [
+    "DOM XSS: location.search -> new URLSearchParams -> get -> (expr).href"
+   ]
   },
   {
-   "id": "sak3y/snippet_263",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_264",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_265",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_269",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_270",
-   "label": "positive",
-   "detected": false,
-   "findings": []
+   "id": "sak3y/snippet_268",
+   "label": "negative",
+   "detected": true,
+   "detected_unverified": false,
+   "detected_any": true,
+   "findings": [
+    "DOM XSS: location.search -> new URLSearchParams -> get -> new URL -> (expr).href"
+   ]
   },
   {
    "id": "sak3y/snippet_274",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "sak3y/snippet_277",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "sak3y/snippet_283",
    "label": "positive",
    "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_284",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_286",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_300",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_301",
-   "label": "positive",
-   "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "sak3y/snippet_304",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "sak3y/snippet_305",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "sak3y/snippet_306",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "sak3y/snippet_307",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "sak3y/snippet_312",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "sak3y/snippet_314",
    "label": "positive",
    "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_315",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_316",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_317",
-   "label": "positive",
-   "detected": false,
-   "findings": []
-  },
-  {
-   "id": "sak3y/snippet_318",
-   "label": "positive",
-   "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "pwnfunction/warmups/ok-boomer",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "pwnfunction/warmups/ricardo",
    "label": "positive",
    "detected": false,
-   "findings": []
-  },
-  {
-   "id": "pwnfunction/challenges/bourne",
-   "label": "positive",
-   "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "pwnfunction/challenges/ded",
    "label": "positive",
    "detected": false,
-   "findings": []
-  },
-  {
-   "id": "pwnfunction/challenges/keanu",
-   "label": "positive",
-   "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "pwnfunction/challenges/me-and-the-bois",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
+   "findings": []
+  },
+  {
+   "id": "pwnfunction/challenges/ww3",
+   "label": "positive",
+   "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": []
   },
   {
    "id": "domdig/deep.html",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": [
     "DOM XSS: location.href -> split -> location.href"
    ]
@@ -667,6 +772,8 @@
    "id": "domdig/fetch.html",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": [
     "DOM XSS: location.href -> split -> location.href"
    ]
@@ -675,6 +782,8 @@
    "id": "domdig/hidden.html",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": [
     "DOM XSS: location.href -> split -> location.href",
     "DOM XSS: location.href -> split -> location.href"
@@ -684,6 +793,8 @@
    "id": "domdig/simple.html",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": [
     "DOM XSS: location.href -> split -> location.href"
    ]
@@ -692,6 +803,8 @@
    "id": "domdig/tplstring.html",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": [
     "DOM XSS: location.href -> split -> location.href"
    ]
@@ -700,6 +813,8 @@
    "id": "domdig/xhr.html",
    "label": "positive",
    "detected": false,
+   "detected_unverified": false,
+   "detected_any": false,
    "findings": [
     "DOM XSS: location.href -> split -> location.href"
    ]
@@ -708,97 +823,233 @@
  "ghsa_by_source_class": {
   "browser": {
    "pre_fix_cases": 4,
-   "pre_fix_detected": 0
+   "pre_fix_detected": 0,
+   "pre_fix_detected_unverified": 0,
+   "pre_fix_detected_any": 0
   },
   "other": {
    "pre_fix_cases": 11,
-   "pre_fix_detected": 1
+   "pre_fix_detected": 4,
+   "pre_fix_detected_unverified": 1,
+   "pre_fix_detected_any": 4
   }
  },
- "ghsa_fixed_detected": 1,
+ "ghsa_fixed_detected": 4,
+ "ghsa_fixed_detected_unverified": 0,
+ "ghsa_fixed_detected_any": 4,
  "ghsa_fixed_cases": 15,
  "sak3y_real_world_subset": {
-  "tp": 5,
+  "tp": 8,
   "fp": 0,
-  "fn": 6,
+  "fn": 3,
   "tn": 11,
   "positives": 11,
   "negatives": 11,
   "precision": 1.0,
   "precision_ci95": [
-   0.5655,
+   0.6756,
    1.0
   ],
-  "recall": 0.4545,
+  "recall": 0.7273,
   "recall_ci95": [
-   0.2127,
-   0.7199
+   0.4343,
+   0.9025
   ],
   "fpr": 0.0,
   "fpr_ci95": [
    0.0,
    0.2588
   ],
-  "cases": 22
+  "cases": 22,
+  "unverified": {
+   "tp": 1,
+   "fp": 0,
+   "fn": 10,
+   "tn": 11,
+   "positives": 11,
+   "negatives": 11,
+   "precision": 1.0,
+   "precision_ci95": [
+    0.2065,
+    1.0
+   ],
+   "recall": 0.0909,
+   "recall_ci95": [
+    0.0162,
+    0.3774
+   ],
+   "fpr": 0.0,
+   "fpr_ci95": [
+    0.0,
+    0.2588
+   ]
+  },
+  "any": {
+   "tp": 9,
+   "fp": 0,
+   "fn": 2,
+   "tn": 11,
+   "positives": 11,
+   "negatives": 11,
+   "precision": 1.0,
+   "precision_ci95": [
+    0.7008,
+    1.0
+   ],
+   "recall": 0.8182,
+   "recall_ci95": [
+    0.523,
+    0.9486
+   ],
+   "fpr": 0.0,
+   "fpr_ci95": [
+    0.0,
+    0.2588
+   ]
+  }
  },
  "sak3y_in_model": {
   "positives": {
-   "tp": 65,
+   "tp": 84,
    "fp": 0,
-   "fn": 23,
+   "fn": 4,
    "tn": 0,
    "positives": 88,
    "negatives": 0,
    "precision": 1.0,
    "precision_ci95": [
-    0.9442,
+    0.9563,
     1.0
    ],
-   "recall": 0.7386,
+   "recall": 0.9545,
    "recall_ci95": [
-    0.6382,
-    0.8191
+    0.8889,
+    0.9822
    ],
    "fpr": null,
    "fpr_ci95": null
   },
   "hard_negatives": {
    "tp": 0,
-   "fp": 1,
+   "fp": 2,
    "fn": 0,
-   "tn": 78,
+   "tn": 77,
    "positives": 0,
    "negatives": 79,
    "precision": 0.0,
    "precision_ci95": [
     0.0,
-    0.7935
+    0.6576
    ],
    "recall": null,
    "recall_ci95": null,
-   "fpr": 0.0127,
+   "fpr": 0.0253,
    "fpr_ci95": [
-    0.0022,
-    0.0683
+    0.007,
+    0.0877
+   ]
+  },
+  "positives_unverified": {
+   "tp": 0,
+   "fp": 0,
+   "fn": 88,
+   "tn": 0,
+   "positives": 88,
+   "negatives": 0,
+   "precision": null,
+   "precision_ci95": null,
+   "recall": 0.0,
+   "recall_ci95": [
+    0.0,
+    0.0418
+   ],
+   "fpr": null,
+   "fpr_ci95": null
+  },
+  "positives_any": {
+   "tp": 84,
+   "fp": 0,
+   "fn": 4,
+   "tn": 0,
+   "positives": 88,
+   "negatives": 0,
+   "precision": 1.0,
+   "precision_ci95": [
+    0.9563,
+    1.0
+   ],
+   "recall": 0.9545,
+   "recall_ci95": [
+    0.8889,
+    0.9822
+   ],
+   "fpr": null,
+   "fpr_ci95": null
+  },
+  "hard_negatives_unverified": {
+   "tp": 0,
+   "fp": 0,
+   "fn": 0,
+   "tn": 79,
+   "positives": 0,
+   "negatives": 79,
+   "precision": null,
+   "precision_ci95": null,
+   "recall": null,
+   "recall_ci95": null,
+   "fpr": 0.0,
+   "fpr_ci95": [
+    0.0,
+    0.0464
+   ]
+  },
+  "hard_negatives_any": {
+   "tp": 0,
+   "fp": 2,
+   "fn": 0,
+   "tn": 77,
+   "positives": 0,
+   "negatives": 79,
+   "precision": 0.0,
+   "precision_ci95": [
+    0.0,
+    0.6576
+   ],
+   "recall": null,
+   "recall_ci95": null,
+   "fpr": 0.0253,
+   "fpr_ci95": [
+    0.007,
+    0.0877
    ]
   }
  },
  "pwnfunction_by_filtered": {
   "true": {
    "cases": 11,
-   "detected": 6
+   "detected": 7,
+   "detected_unverified": 0,
+   "detected_any": 7
   },
   "false": {
    "cases": 3,
-   "detected": 2
+   "detected": 2,
+   "detected_unverified": 0,
+   "detected_any": 2
   }
  },
  "finding_confidence_counts": {
-  "Medium": 88
+  "Medium": 143,
+  "Low": 12
  },
+ "unverified_finding_count": 12,
  "npm_background": {
   "files": 28,
   "files_with_flows": 0,
-  "flow_findings": 0
+  "flow_findings": 0,
+  "files_with_unverified_flows": 0,
+  "unverified_flow_findings": 0,
+  "files_with_any_flows": 0,
+  "any_flow_findings": 0
  }
 }

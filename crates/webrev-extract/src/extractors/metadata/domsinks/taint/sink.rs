@@ -4,7 +4,9 @@
 use super::super::ast::{member_expr_path, member_prop_name, object_is_document, span_tuple};
 use super::super::sinks::{is_event_handler_attribute, nav_sink};
 use super::super::sources::Tier;
-use super::{is_navigation_assignment, receiver_is_jquery, SinkContext, Taint, TaintVisitor};
+use super::{
+    expanded_args, is_navigation_assignment, receiver_is_jquery, SinkContext, Taint, TaintVisitor,
+};
 use swc_core::common::Spanned;
 use swc_core::ecma::ast::{
     AssignExpr, AssignOp, AssignTarget, CallExpr, Callee, Expr, ExprOrSpread, Lit, MemberExpr,
@@ -49,6 +51,9 @@ impl TaintVisitor {
             source_tier: match taint.tier {
                 Tier::Direct => webrev_core::SourceTier::Direct,
                 Tier::Conditional => webrev_core::SourceTier::Conditional,
+                // Unknown provenance (PR3 #76): base + sink points
+                // only, which stays `Low` (43 HTML/code, 35 nav).
+                Tier::Unverified => webrev_core::SourceTier::Unknown,
             },
             direct: taint.direct,
             // A contextual encoding that does not neutralise this
@@ -157,6 +162,8 @@ impl TaintVisitor {
                 }
                 self.record_literal_props(&name, &assign.right);
                 self.note_regex_binding(&name, &assign.right);
+                self.note_formdata_binding(&name, &assign.right);
+                self.note_element_binding(&name, &assign.right);
             }
             // `x += tainted` / `x ||= tainted` union with the previous
             // value: they must never *erase* existing taint, and they add
@@ -167,12 +174,17 @@ impl TaintVisitor {
             | AssignOp::NullishAssign => {
                 let merged = Taint::union_opt(self.lookup(&name), self.classify(&assign.right));
                 match merged {
-                    Some(taint) => self.insert_taint(name, taint),
+                    Some(taint) => self.insert_taint(name.clone(), taint),
                     None => self.clear_var(&name),
                 }
+                // `el += …` yields a string/number, not the element.
+                self.note_element_kind(&name, None);
             }
             // Numeric compound ops (`x -= tainted`, ...) yield a number.
-            _ => self.clear_var(&name),
+            _ => {
+                self.clear_var(&name);
+                self.note_element_kind(&name, None);
+            }
         }
     }
 
@@ -187,12 +199,13 @@ impl TaintVisitor {
     /// Handle the sink logic of a call expression.
     pub(in super::super) fn call_sink(&mut self, call: &CallExpr) {
         if let Callee::Expr(callee) = &call.callee {
+            let args = expanded_args(&call.args);
             if let Some(function) = self
                 .resolve_callable(callee)
-                .filter(|_| call.args.iter().all(|arg| arg.spread.is_none()))
+                .filter(|_| args.iter().all(|arg| arg.spread.is_none()))
             {
                 for (index, suffix, sink, context) in function.sinks {
-                    let Some(arg) = call.args.get(index).filter(|arg| arg.spread.is_none()) else {
+                    let Some(arg) = args.get(index).filter(|arg| arg.spread.is_none()) else {
                         continue;
                     };
                     if let Some(taint) = self.classify(&arg.expr) {

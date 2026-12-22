@@ -3,7 +3,7 @@
 
 use super::super::ast::{member_expr_path, member_prop_name};
 use super::super::sinks::{NON_STRING_RESULT_CALLS, SIDE_EFFECT_METHOD_CALLS};
-use super::{ImportedFunction, Taint, TaintVisitor};
+use super::{expanded_args, member_chain, ChainSegment, ImportedFunction, Taint, TaintVisitor};
 use std::collections::{BTreeMap, BTreeSet};
 use swc_core::ecma::ast::{Expr, ExprOrSpread};
 
@@ -19,7 +19,13 @@ impl TaintVisitor {
             module_calls_only: false,
             linked_trace_locations: BTreeMap::new(),
             handler_spans: BTreeSet::new(),
+            form_handler_spans: BTreeSet::new(),
+            component_spans: BTreeSet::new(),
+            component_class_method_spans: BTreeSet::new(),
+            unverified_spans: BTreeSet::new(),
+            fn_frames: Vec::new(),
             seeded_params: BTreeMap::new(),
+            seeded_element_params: BTreeMap::new(),
             heap_used: false,
             traces: Vec::new(),
             trace_contexts: Vec::new(),
@@ -36,6 +42,27 @@ impl TaintVisitor {
     /// before this check matters.)
     pub(in super::super) fn is_bound(&self, name: &str) -> bool {
         self.scopes.iter().any(|scope| scope.contains_key(name))
+    }
+
+    /// Is this expression the `document` global (optionally `window.`/
+    /// `self.`-prefixed), unshadowed?
+    pub(super) fn is_document_global(&self, expr: &Expr) -> bool {
+        match member_chain(expr) {
+            Some((Expr::Ident(id), segments)) => {
+                let name = id.sym.as_ref();
+                if self.is_bound(name) {
+                    return false;
+                }
+                match segments.as_slice() {
+                    [] => name == "document",
+                    [ChainSegment::Prop(prop)] => {
+                        matches!(name, "window" | "self") && prop == "document"
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
     }
 
     pub(in super::super) fn lookup(&self, name: &str) -> Option<Taint> {
@@ -219,7 +246,7 @@ impl TaintVisitor {
     /// plus each parameter→return flow substituted with the actual
     /// argument taint. No return flow means the callee's result is
     /// clean (e.g. it sanitizes) — that is the summary's verdict.
-    pub(in super::super) fn summary_return_taint(
+    pub(super) fn summary_return_taint(
         &self,
         function: &ImportedFunction,
         args: &[ExprOrSpread],
@@ -228,10 +255,12 @@ impl TaintVisitor {
         let mut result = function.returns.clone().map(|origin| Taint {
             ambiguous: function.ambiguous,
             html_safe: function.returns_html_safe,
+            attr_safe: function.returns_attr_safe,
             nav_safe: function.returns_nav_safe,
             ..Taint::from_origin(origin)
         });
-        for (index, suffix, html_safe, nav_safe) in &function.param_returns {
+        let args = expanded_args(args);
+        for (index, suffix, html_safe, nav_safe, attr_safe) in &function.param_returns {
             let Some(arg) = args.get(*index).filter(|arg| arg.spread.is_none()) else {
                 continue;
             };
@@ -240,6 +269,7 @@ impl TaintVisitor {
                     origin: format!("{}{suffix}", taint.origin),
                     direct: false,
                     html_safe: *html_safe || taint.html_safe && suffix.is_empty(),
+                    attr_safe: *attr_safe || taint.attr_safe && suffix.is_empty(),
                     nav_safe: *nav_safe,
                     ambiguous: taint.ambiguous || function.ambiguous,
                     ..taint
