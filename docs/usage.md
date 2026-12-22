@@ -43,7 +43,7 @@ sent to the target.
 | `--bearer <TOKEN>` | — | `Authorization: Bearer <token>` (env `WEBREV_BEARER`). |
 | `--delay-min-ms <N>` | `150` | Lower bound of the inter-request delay window. |
 | `--delay-max-ms <N>` | `600` | Upper bound of the inter-request delay window. |
-| `--max-pages <N>` | `50` | Hard budget on fetch *attempts* per crawl, failures included (1–100000). |
+| `--max-pages <N>` | `50` | Hard budget on literal GETs sent per crawl — retries, redirect hops and source-map fetches included, failures too (1–100000). |
 | `--max-body-bytes <N>` | `20971520` (20 MiB) | Decoded crawl response body limit per page; a larger response is truncated rather than read in full. |
 | `--max-active-requests <N>` | `200` | Total active HTTP requests, including controls and unsuccessful attempts. |
 | `--allow-timing-probes` | off | Opt-in: lets the active timing-injection check execute a sleep-shaped command on the target when a parameter is vulnerable. The one documented exception to "active probes never execute OS commands" — see [`security.md`](security.md). Authorized targets only. |

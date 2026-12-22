@@ -165,7 +165,12 @@ pub struct OpsecConfig {
     pub delay_max_ms: u64,
     /// Maximum concurrent in-flight requests.
     pub max_concurrency: usize,
-    /// Maximum number of resources fetched in one crawl (hard budget).
+    /// Hard crawl budget, counted in literal wire GETs: every request
+    /// actually sent (first attempt, retry, redirect hop, source-map
+    /// fetch) spends one unit, and each recovered source-map source
+    /// spends one too, so a crawl never sends more than `max_pages`
+    /// GETs. A redirecting/retrying target therefore yields fewer
+    /// distinct resources than `max_pages`.
     pub max_pages: usize,
     /// Maximum link-following depth from the seeds (0 = seeds only).
     pub max_depth: usize,

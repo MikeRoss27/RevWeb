@@ -16,17 +16,19 @@ async fn auth_rides_same_origin_redirect_but_not_cross_origin() {
     let opsec = authed_opsec(&seed);
     let client = super::super::request::build_client(&opsec, &scope).unwrap();
     let auth = super::super::request::FetchAuth::new(&opsec, std::slice::from_ref(&seed));
-    let (_, _, body, _, _) = super::super::request::fetch_with_retry(
+    let page = super::super::request::fetch_with_retry(
         &client,
         &seed,
         1024,
         &scope,
         &auth,
         &tokio_util::sync::CancellationToken::new(),
+        &super::super::request::GetBudget::new(10),
+        false,
     )
     .await
     .unwrap();
-    assert_eq!(body, "ok");
+    assert_eq!(page.body, "ok");
     let seed_request = seed_server.join().unwrap();
     assert!(
         seed_request
@@ -61,6 +63,8 @@ async fn auth_is_not_sent_to_an_unseeded_in_scope_origin() {
         &scope,
         &auth,
         &tokio_util::sync::CancellationToken::new(),
+        &super::super::request::GetBudget::new(10),
+        false,
     )
     .await
     .unwrap();
@@ -80,17 +84,20 @@ async fn out_of_scope_redirect_is_returned_unfollowed() {
     let scope = Scope::new(vec!["127.0.0.1".into()], vec![]);
     let client =
         super::super::request::build_client(&webrev_core::OpsecConfig::default(), &scope).unwrap();
-    let (_, headers, _, _, _) = super::super::request::fetch_with_retry(
+    let page = super::super::request::fetch_with_retry(
         &client,
         &format!("http://127.0.0.1:{port}/start"),
         1024,
         &scope,
         &super::super::request::FetchAuth::default(),
         &tokio_util::sync::CancellationToken::new(),
+        &super::super::request::GetBudget::new(10),
+        false,
     )
     .await
     .unwrap();
-    assert!(headers
+    assert!(page
+        .headers
         .iter()
         .any(|(n, v)| n == "location" && v.contains("evil.example")));
     server.join().unwrap();
@@ -136,13 +143,15 @@ async fn environment_proxy_is_never_inherited() {
         &scope,
         &super::super::request::FetchAuth::default(),
         &tokio_util::sync::CancellationToken::new(),
+        &super::super::request::GetBudget::new(10),
+        false,
     )
     .await;
     std::env::remove_var("http_proxy");
     std::env::remove_var("https_proxy");
     std::env::remove_var("HTTP_PROXY");
     std::env::remove_var("HTTPS_PROXY");
-    let (_, _, body, _, _) = result.unwrap();
-    assert_eq!(body, "ok");
+    let page = result.unwrap();
+    assert_eq!(page.body, "ok");
     server.join().unwrap();
 }

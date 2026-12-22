@@ -54,6 +54,30 @@ fn resolves_and_discovers() {
     assert_eq!(resolve_url(base, "#frag"), None);
 }
 
+/// F3 regression: a base with no path (`https://ex.com`, no trailing
+/// slash) still resolves relative references against the origin root,
+/// exactly as WHATWG `Url::join` does — never against a missing
+/// segment, and `..` cannot climb above the root.
+#[test]
+fn resolve_url_base_without_path_resolves_against_root() {
+    assert_eq!(
+        resolve_url("https://ex.com", "a.js").as_deref(),
+        Some("https://ex.com/a.js")
+    );
+    assert_eq!(
+        resolve_url("https://ex.com", "/a.js").as_deref(),
+        Some("https://ex.com/a.js")
+    );
+    assert_eq!(
+        resolve_url("https://ex.com", "../a.js").as_deref(),
+        Some("https://ex.com/a.js")
+    );
+    assert_eq!(
+        resolve_url("https://ex.com:8443", "a/b.js").as_deref(),
+        Some("https://ex.com:8443/a/b.js")
+    );
+}
+
 #[test]
 fn enqueue_respects_scope_and_visited() {
     let scope = Scope::new(vec!["ex.com".into()], vec![]);
@@ -168,17 +192,19 @@ async fn fetch_with_retry_truncates_instead_of_erroring() {
     let scope = Scope::new(vec!["127.0.0.1".into()], vec![]);
     let client =
         super::request::build_client(&webrev_core::OpsecConfig::default(), &scope).unwrap();
-    let (_, _, text, _, _) = super::request::fetch_with_retry(
+    let page = super::request::fetch_with_retry(
         &client,
         &format!("http://127.0.0.1:{port}/big"),
         100,
         &scope,
         &super::request::FetchAuth::default(),
         &tokio_util::sync::CancellationToken::new(),
+        &super::request::GetBudget::new(10),
+        false,
     )
     .await
     .unwrap();
-    assert_eq!(text.len(), 100);
+    assert_eq!(page.body.len(), 100);
     server.join().unwrap();
 }
 
@@ -280,6 +306,7 @@ fn authed_opsec(seed: &str) -> webrev_core::OpsecConfig {
 }
 
 mod auth;
+mod guards;
 mod stage;
 
 /// Build a fetch-stage context against `seeds` with a hard page budget.
