@@ -1,7 +1,7 @@
 //! Recover bounded original sources from inline or same-scope source maps.
 use super::{
     discovery::{resolve_url, strip_fragment},
-    request::{fetch_with_retry, FetchAuth},
+    request::{fetch_with_retry, FetchAuth, GetBudget},
 };
 use crate::{PipelineEvent, PipelineItem};
 use base64::Engine;
@@ -29,8 +29,15 @@ pub(super) fn sourcemap_ref(re: &Regex, body: &str) -> Option<String> {
 }
 
 /// Resolve a `sourceMappingURL` to raw map JSON: decode a `data:` URI or fetch
-/// a same-scope `.map` file.
-pub(super) async fn fetch_sourcemap_json(
+/// a same-scope `.map` file. An external fetch spends one [`GetBudget`]
+/// unit (acquired here, after every refusal check, so a refused map
+/// costs nothing); redirect hops/retries of that fetch spend their
+/// own. A resolved URL that looks state-changing under the crawl-link
+/// destructive policy is refused before any request — a script naming
+/// `sourceMappingURL=/account/delete` must not turn the crawler into
+/// the caller of that GET. Returns `(json, refusal_message)`.
+#[allow(clippy::too_many_arguments)] // a focused helper; grouping would add noise
+async fn fetch_sourcemap_json(
     client: &reqwest::Client,
     base: &str,
     map_ref: &str,
@@ -38,58 +45,100 @@ pub(super) async fn fetch_sourcemap_json(
     max_body_bytes: usize,
     auth: &FetchAuth,
     cancel: &tokio_util::sync::CancellationToken,
-) -> Option<String> {
+    budget: &GetBudget,
+) -> (Option<String>, Option<String>) {
     if let Some(rest) = map_ref.strip_prefix("data:") {
-        let (meta, data) = rest.split_once(',')?;
-        return if meta.contains("base64") {
-            let bytes = base64::engine::general_purpose::STANDARD
+        let Some((meta, data)) = rest.split_once(',') else {
+            return (None, None);
+        };
+        let json = if meta.contains("base64") {
+            base64::engine::general_purpose::STANDARD
                 .decode(data)
-                .ok()?;
-            String::from_utf8(bytes).ok()
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
         } else {
             Some(data.to_owned())
         };
+        return (json, None);
     }
-    let abs = strip_fragment(&resolve_url(base, map_ref)?);
+    let Some(abs) = resolve_url(base, map_ref).map(|u| strip_fragment(&u)) else {
+        return (None, None);
+    };
     if !scope.allows(&abs) {
-        return None;
+        return (None, None);
     }
-    fetch_with_retry(client, &abs, max_body_bytes, scope, auth, cancel)
-        .await
-        .ok()
-        .map(|(_, _, body, _, _)| body)
+    if let Some(word) = crate::active::destructive_keyword(&abs) {
+        let message = format!(
+            "sourcemap refused: state-changing URL {} (keyword {word}); coverage incomplete",
+            webrev_core::redact_url(&abs)
+        );
+        tracing::info!(url = %webrev_core::redact_url(&abs), keyword = word, "sourcemap refused: looks state-changing");
+        return (None, Some(message));
+    }
+    if !budget.try_acquire() {
+        tracing::debug!(
+            url = %webrev_core::redact_url(&abs),
+            "sourcemap not fetched: GET budget exhausted"
+        );
+        return (None, None);
+    }
+    let page = fetch_with_retry(
+        client,
+        &abs,
+        max_body_bytes,
+        scope,
+        auth,
+        cancel,
+        budget,
+        true,
+    )
+    .await
+    .ok();
+    match page {
+        Some(page) => (Some(page.body), page.refused_destructive_redirect),
+        None => (None, None),
+    }
 }
 
 /// Fetch + parse a source map and collect each recovered original source
-/// as JS content (bounded by `budget`), for the caller to emit in crawl
-/// sequence order. Returns `(items, fetch_attempted)`: `fetch_attempted`
-/// is 1 when an external `.map` request was made (a `data:` URI costs no
-/// request), so the caller can charge both against the crawl budget even
-/// when the map yields no sources.
+/// as JS content, for the caller to emit in crawl sequence order. The
+/// external map fetch and each recovered source spend one unit of the
+/// shared literal GET budget, so sources stop exactly at `max_pages`
+/// even when hops/retries already drew on it. Refusals (destructive
+/// map URL, destructive redirect during the map fetch) are reported
+/// as error events: partial coverage, never silently clean.
 #[allow(clippy::too_many_arguments)] // a focused helper; grouping would add noise
 pub(super) async fn process_sourcemap(
     client: &reqwest::Client,
     base: &str,
     map_ref: &str,
     scope: &Scope,
-    budget: usize,
+    budget: &GetBudget,
     events: &broadcast::Sender<PipelineEvent>,
     stage: &str,
     max_body_bytes: usize,
     auth: &FetchAuth,
     cancel: &tokio_util::sync::CancellationToken,
-) -> (Vec<PipelineItem>, usize) {
-    if budget == 0 {
-        return (Vec::new(), 0);
+) -> Vec<PipelineItem> {
+    let (json, refusal) = fetch_sourcemap_json(
+        client,
+        base,
+        map_ref,
+        scope,
+        max_body_bytes,
+        auth,
+        cancel,
+        budget,
+    )
+    .await;
+    if let Some(message) = refusal {
+        let _ = events.send(PipelineEvent::Error {
+            stage: stage.to_owned(),
+            message,
+        });
     }
-    // An external map fetch itself consumes one budget unit; the sources it
-    // yields share what remains. A `data:` URI is free to fetch.
-    let fetch_attempted = usize::from(!map_ref.starts_with("data:"));
-    let source_budget = budget.saturating_sub(fetch_attempted);
-    let Some(json) =
-        fetch_sourcemap_json(client, base, map_ref, scope, max_body_bytes, auth, cancel).await
-    else {
-        return (Vec::new(), fetch_attempted);
+    let Some(json) = json else {
+        return Vec::new();
     };
     let map: SourceMap = match serde_json::from_str(&json) {
         Ok(map) => map,
@@ -98,18 +147,18 @@ pub(super) async fn process_sourcemap(
                 stage: stage.to_owned(),
                 message: format!("sourcemap parse ({}): {e}", webrev_core::redact_url(base)),
             });
-            return (Vec::new(), fetch_attempted);
+            return Vec::new();
         }
     };
 
     let mut items = Vec::new();
     for (i, content) in map.sources_content.into_iter().enumerate() {
-        if items.len() >= source_budget {
-            break;
-        }
         let Some(code) = content else { continue };
         if code.trim().is_empty() {
             continue;
+        }
+        if !budget.try_acquire() {
+            break;
         }
         let name = map
             .sources
@@ -124,5 +173,5 @@ pub(super) async fn process_sourcemap(
             bytes: None,
         });
     }
-    (items, fetch_attempted)
+    items
 }

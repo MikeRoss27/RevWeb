@@ -105,7 +105,8 @@ pub struct ScanArgs {
     /// Upper bound of the inter-request delay window, in milliseconds.
     #[arg(help_heading = "Budgets & pacing", long, default_value_t = 600, value_parser = parse_delay_ms)]
     pub delay_max_ms: u64,
-    /// Maximum resources fetched per crawl (hard budget).
+    /// Hard crawl budget in literal GETs sent (retries, redirect hops
+    /// and source-map fetches included).
     #[arg(help_heading = "Budgets & pacing", long, default_value_t = 50, value_parser = parse_max_pages)]
     pub max_pages: usize,
     /// Decoded crawl response body limit per page, in bytes. A larger

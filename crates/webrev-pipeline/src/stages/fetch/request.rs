@@ -3,10 +3,66 @@ use reqwest::{
     header::{HeaderName, HeaderValue, CONTENT_TYPE, LOCATION},
     redirect::Policy,
 };
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use webrev_core::{
     auth_origin_allows, auth_origins_from_seeds, OpsecConfig, Result, Scope, WebrevError,
 };
+
+/// Literal wire-GET budget for one crawl (`OpsecConfig::max_pages`).
+///
+/// Every HTTP request actually sent — first attempt, retry, redirect
+/// hop, source-map fetch — must acquire one unit *before* sending, so
+/// the number of GETs on the wire can never exceed the limit. (Before
+/// this, one budget slot bought up to `MAX_ATTEMPTS` ×
+/// (`MAX_REDIRECTS` + 1) GETs.) Recovered source-map sources also
+/// acquire a unit each: they send nothing, but charging them keeps
+/// the emitted-item bound the crawl always had. Units are acquired
+/// only after every refusal check that precedes the send, and are
+/// never returned: a spent unit is spent whether or not the GET
+/// ultimately left the machine.
+#[derive(Debug)]
+pub(super) struct GetBudget {
+    remaining: AtomicUsize,
+}
+
+impl GetBudget {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            remaining: AtomicUsize::new(limit),
+        }
+    }
+
+    /// Take one unit if any remains. Fail-closed: `false` means the
+    /// caller must not send.
+    pub(super) fn try_acquire(&self) -> bool {
+        self.remaining
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+    }
+
+    pub(super) fn remaining(&self) -> usize {
+        self.remaining.load(Ordering::SeqCst)
+    }
+}
+
+/// One fetched resource. `refused_destructive_redirect` carries the
+/// operator-facing refusal message when a redirect destination looked
+/// state-changing and was not followed: the redirect response itself
+/// is the page, and the caller reports the coverage hole instead of
+/// presenting the crawl as clean. No `Debug`: the body must never
+/// ride into a log line by accident.
+pub(super) struct FetchedPage {
+    pub content_type: String,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+    /// Raw bytes for a binary (wasm) response; `body` is empty then.
+    pub bytes: Option<Vec<u8>>,
+    /// Set once this URL ever drew a 429/503, even if a later attempt
+    /// succeeded, so the caller can back off the whole crawl.
+    pub rate_limited: bool,
+    pub refused_destructive_redirect: Option<String>,
+}
 
 /// Hard per-request timeout.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -146,19 +202,64 @@ pub(super) async fn read_bounded(
     Ok((bytes, false))
 }
 
-/// Returns `(content_type, response_headers, body, bytes, rate_limited)`.
-/// `body` is always empty for a binary (wasm) response — the raw bytes live in
-/// `bytes` instead, so a binary body is never lossily decoded to UTF-8.
-/// `bytes` is `None` for ordinary text responses. `rate_limited` is set once
-/// this URL ever drew a 429/503, even if a later attempt eventually
-/// succeeded, so the caller can back off the whole crawl, not just retry this
-/// one request. The body is bounded by `max_body_bytes`
-/// (`OpsecConfig::max_body_bytes`); a text body past the cap is decoded from
-/// only its first `max_body_bytes` bytes as UTF-8 with lossy replacement —
-/// identical to `Response::text()`'s own fallback decoding whenever the
-/// response declares no explicit non-UTF-8 charset, which is the common case
+/// Status, `Retry-After`, content type, string headers and the wasm
+/// routing decision for one response, read before the body consumes it.
+fn response_meta(
+    resp: &reqwest::Response,
+    url: &str,
+) -> (
+    reqwest::StatusCode,
+    Option<Duration>,
+    String,
+    Vec<(String, String)>,
+    bool,
+) {
+    let content_type = resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let headers: Vec<(String, String)> = resp
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|v| (name.as_str().to_owned(), v.to_owned()))
+        })
+        .collect();
+    let is_wasm = is_wasm_response(url, &content_type);
+    (
+        resp.status(),
+        parse_retry_after(resp),
+        content_type,
+        headers,
+        is_wasm,
+    )
+}
+
+/// Fetch `url`, retrying rate-limit/server/transport failures up to
+/// [`MAX_ATTEMPTS`] attempts. `body` is always empty for a binary
+/// (wasm) response — the raw bytes live in `bytes` instead, so a
+/// binary body is never lossily decoded to UTF-8. The body is bounded
+/// by `max_body_bytes` (`OpsecConfig::max_body_bytes`); a text body
+/// past the cap is decoded from only its first `max_body_bytes`
+/// bytes as UTF-8 with lossy replacement — identical to
+/// `Response::text()`'s own fallback decoding whenever the response
+/// declares no explicit non-UTF-8 charset, which is the common case
 /// for the HTML/JS this scanner extracts from.
-#[allow(clippy::too_many_lines)] // sequential driver; splitting would scatter budget/cancel state
+///
+/// Budget: every GET sent (each attempt, each redirect hop) spends
+/// one [`GetBudget`] unit acquired before sending. `first_reserved`
+/// says the caller already acquired the unit for the first GET (the
+/// crawl driver reserves at launch so a launched fetch is never
+/// stillborn); retries and hops acquire their own. When the budget
+/// runs out mid-retry, the last response/error is returned as-is —
+/// exactly as if attempts were exhausted — rather than sending one
+/// GET over the limit or discarding a response already in hand.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // sequential retry/budget driver; splitting would scatter budget/cancel state
 pub(super) async fn fetch_with_retry(
     client: &reqwest::Client,
     url: &str,
@@ -166,7 +267,9 @@ pub(super) async fn fetch_with_retry(
     scope: &Scope,
     auth: &FetchAuth,
     cancel: &tokio_util::sync::CancellationToken,
-) -> Result<(String, Vec<(String, String)>, String, Option<Vec<u8>>, bool)> {
+    budget: &GetBudget,
+    first_reserved: bool,
+) -> Result<FetchedPage> {
     // Canonicalize once with the WHATWG parser and fetch only that spelling:
     // the scope gate and the connector judge the same host.
     let Some(start) = Scope::canonical_url(url) else {
@@ -180,40 +283,39 @@ pub(super) async fn fetch_with_retry(
     }
     let mut attempt = 0;
     let mut rate_limited = false;
+    // Outcome of the previous attempt, returned unchanged when the
+    // budget refuses the next attempt's first GET.
+    let mut last: Option<Result<FetchedPage>> = None;
     loop {
         attempt += 1;
+        let reserved = attempt == 1 && first_reserved;
         let Some(fetched) = await_unless_cancelled(
-            fetch_following_redirects(client, start.clone(), scope, auth),
+            fetch_following_redirects(client, start.clone(), scope, auth, budget, reserved),
             cancel,
         )
         .await
         else {
             return Err(WebrevError::Cancelled);
         };
+        let fetched = match fetched {
+            RedirectFetch::BudgetExhausted => {
+                return last.unwrap_or_else(|| {
+                    Err(WebrevError::Fetch(format!(
+                        "GET budget exhausted before fetching {}",
+                        webrev_core::redact_url(url)
+                    )))
+                });
+            }
+            RedirectFetch::Response(resp, refused) => Ok((resp, refused)),
+            RedirectFetch::Transport(e) => Err(e),
+        };
         match fetched {
-            Ok(resp) => {
-                let status = resp.status();
+            Ok((resp, refused_destructive_redirect)) => {
+                let (status, retry_after, content_type, headers, is_wasm) =
+                    response_meta(&resp, url);
                 let is_rate_limited =
                     status.as_u16() == 429 || status == reqwest::StatusCode::SERVICE_UNAVAILABLE;
                 rate_limited |= is_rate_limited;
-                let retry_after = parse_retry_after(&resp);
-                let content_type = resp
-                    .headers()
-                    .get(CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default()
-                    .to_owned();
-                let headers: Vec<(String, String)> = resp
-                    .headers()
-                    .iter()
-                    .filter_map(|(name, value)| {
-                        value
-                            .to_str()
-                            .ok()
-                            .map(|v| (name.as_str().to_owned(), v.to_owned()))
-                    })
-                    .collect();
-                let is_wasm = is_wasm_response(url, &content_type);
                 let Some(read_outcome) =
                     await_unless_cancelled(read_bounded(resp, max_body_bytes), cancel).await
                 else {
@@ -233,7 +335,16 @@ pub(super) async fn fetch_with_retry(
                         } else {
                             (String::from_utf8_lossy(&raw).into_owned(), None)
                         };
+                        let page = FetchedPage {
+                            content_type,
+                            headers,
+                            body,
+                            bytes,
+                            rate_limited,
+                            refused_destructive_redirect,
+                        };
                         if (status.is_server_error() || is_rate_limited) && attempt < MAX_ATTEMPTS {
+                            last = Some(Ok(page));
                             let wait = retry_after
                                 .unwrap_or_else(|| Duration::from_millis(200 * u64::from(attempt)));
                             if !sleep_unless_cancelled(wait, cancel).await {
@@ -241,9 +352,14 @@ pub(super) async fn fetch_with_retry(
                             }
                             continue;
                         }
-                        return Ok((content_type, headers, body, bytes, rate_limited));
+                        return Ok(page);
                     }
                     Err(e) if attempt < MAX_ATTEMPTS => {
+                        last = Some(Err(WebrevError::Fetch(format!(
+                            "reading {}: {}",
+                            webrev_core::redact_url(url),
+                            e.without_url()
+                        ))));
                         if !sleep_unless_cancelled(
                             Duration::from_millis(200 * u64::from(attempt)),
                             cancel,
@@ -252,7 +368,6 @@ pub(super) async fn fetch_with_retry(
                         {
                             return Err(WebrevError::Cancelled);
                         }
-                        let _ = e;
                     }
                     Err(e) => {
                         return Err(WebrevError::Fetch(format!(
@@ -264,12 +379,16 @@ pub(super) async fn fetch_with_retry(
                 }
             }
             Err(e) if attempt < MAX_ATTEMPTS => {
+                last = Some(Err(WebrevError::Fetch(format!(
+                    "requesting {}: {}",
+                    webrev_core::redact_url(url),
+                    e.without_url()
+                ))));
                 if !sleep_unless_cancelled(Duration::from_millis(200 * u64::from(attempt)), cancel)
                     .await
                 {
                     return Err(WebrevError::Cancelled);
                 }
-                let _ = e;
             }
             Err(e) => {
                 return Err(WebrevError::Fetch(format!(
@@ -282,20 +401,54 @@ pub(super) async fn fetch_with_retry(
     }
 }
 
+/// Outcome of one attempt's redirect chain.
+enum RedirectFetch {
+    /// Final response, plus the refusal message when a destructive
+    /// redirect destination was not followed (the response is then
+    /// the redirect itself).
+    Response(reqwest::Response, Option<String>),
+    /// The budget refused this attempt's first GET: nothing was sent.
+    BudgetExhausted,
+    Transport(reqwest::Error),
+}
+
 /// GET `start`, following at most [`MAX_REDIRECTS`] hops manually. Every hop
-/// must canonicalize (HTTP(S), no userinfo) and be in scope, otherwise the
+/// must canonicalize (HTTP(S), no userinfo), be in scope, and not look
+/// state-changing under the same destructive policy that refuses crawl
+/// links at enqueue (`crate::active::destructive_keyword`); otherwise the
 /// redirect response itself is returned unfollowed (the previous
-/// `attempt.stop()` behavior). Auth headers are attached only when the
-/// hop's exact origin is a seeded origin, so a redirect to a sibling
-/// subdomain or an `https`→`http` downgrade carries no credentials.
+/// `attempt.stop()` behavior), with a refusal message for the
+/// destructive case so the coverage hole is reported, not silent.
+/// Auth headers are attached only when the hop's exact origin is a seeded
+/// origin, so a redirect to a sibling subdomain or an `https`→`http`
+/// downgrade carries no credentials — and a refused destructive hop is
+/// never requested at all, credentials included.
+///
+/// Budget: the first GET spends the caller's reservation when
+/// `first_reserved`, else acquires a unit (refusal = `BudgetExhausted`,
+/// nothing sent). Each hop acquires its unit before committing to
+/// follow; refusal returns the redirect response unfollowed, like the
+/// out-of-scope case. Every send is therefore preceded by exactly one
+/// acquired unit.
 async fn fetch_following_redirects(
     client: &reqwest::Client,
     start: reqwest::Url,
     scope: &Scope,
     auth: &FetchAuth,
-) -> std::result::Result<reqwest::Response, reqwest::Error> {
+    budget: &GetBudget,
+    first_reserved: bool,
+) -> RedirectFetch {
     let mut current = start;
+    // Whether the next send's budget unit is already acquired.
+    let mut reserved = first_reserved;
     for hop in 0..=MAX_REDIRECTS {
+        if !reserved && !budget.try_acquire() {
+            // Only the first GET can be unreserved here (hops acquire
+            // before looping), so nothing has been sent yet. Once
+            // true, `reserved` stays true: each hop re-acquires
+            // before the next send, so the flag never over-claims.
+            return RedirectFetch::BudgetExhausted;
+        }
         let mut request = client.get(current.clone());
         for (name, value) in auth.headers_for(current.as_str()) {
             // Validated in `build_client`; a header that cannot be built is
@@ -307,9 +460,12 @@ async fn fetch_following_redirects(
                 request = request.header(name, value);
             }
         }
-        let response = request.send().await?;
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(e) => return RedirectFetch::Transport(e),
+        };
         if !response.status().is_redirection() || hop == MAX_REDIRECTS {
-            return Ok(response);
+            return RedirectFetch::Response(response, None);
         }
         let Some(location) = response
             .headers()
@@ -317,17 +473,36 @@ async fn fetch_following_redirects(
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned)
         else {
-            return Ok(response);
+            return RedirectFetch::Response(response, None);
         };
         let Ok(next) = current.join(&location) else {
-            return Ok(response);
+            return RedirectFetch::Response(response, None);
         };
         let Some(next) = Scope::canonical_url(next.as_str()) else {
-            return Ok(response);
+            return RedirectFetch::Response(response, None);
         };
         if !scope.allows(next.as_str()) {
-            return Ok(response);
+            return RedirectFetch::Response(response, None);
         }
+        // A 302 to /logout is the crawl-link refusal one hop later:
+        // following it would send the GET (auth included, same origin)
+        // the enqueue guard exists to prevent.
+        if let Some(word) = crate::active::destructive_keyword(next.as_str()) {
+            let message = format!(
+                "redirect refused: state-changing destination {} (keyword {word}); coverage incomplete",
+                webrev_core::redact_url(next.as_str())
+            );
+            tracing::info!(url = %webrev_core::redact_url(next.as_str()), keyword = word, "redirect refused: looks state-changing");
+            return RedirectFetch::Response(response, Some(message));
+        }
+        if !budget.try_acquire() {
+            tracing::debug!(
+                url = %webrev_core::redact_url(next.as_str()),
+                "redirect not followed: GET budget exhausted"
+            );
+            return RedirectFetch::Response(response, None);
+        }
+        reserved = true;
         current = next;
     }
     unreachable!("the hop loop returns on its last iteration")

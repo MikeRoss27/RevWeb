@@ -348,4 +348,43 @@ mod tests {
             EndpointScope::Internal
         );
     }
+
+    /// F6 regression: `classify` judged against a CIDR scope (the
+    /// combination the separate classify/CIDR tests never pinned):
+    /// literal IPs inside the range are internal, outside or inside an
+    /// excluded sub-range are external, protocol-relative and numeric
+    /// spellings are judged as the address they name.
+    #[test]
+    fn classify_against_cidr_scope_and_excluded_subrange() {
+        let scope = Scope::new(vec!["192.0.2.0/24".into()], vec!["192.0.2.128/25".into()]);
+        assert_eq!(
+            scope.classify("https://192.0.2.127/x"),
+            EndpointScope::Internal
+        );
+        assert_eq!(
+            scope.classify("https://192.0.2.128/x"),
+            EndpointScope::External,
+            "excluded sub-range wins inside classify too"
+        );
+        assert_eq!(
+            scope.classify("https://192.0.3.9/x"),
+            EndpointScope::External
+        );
+        assert_eq!(scope.classify("//192.0.2.9/x"), EndpointScope::Internal);
+        assert_eq!(scope.classify("//192.0.3.9/x"), EndpointScope::External);
+        // 3221225993 == 192.0.2.9 in WHATWG numeric spelling.
+        assert_eq!(
+            scope.classify("http://3221225993/x"),
+            EndpointScope::Internal
+        );
+        // A hostname under a CIDR-only scope classifies internal (the
+        // name alone cannot be judged); the resolved address is what
+        // the CIDR actually gates, via allows_resolved_ip at connect
+        // time. Pinned so the two layers cannot drift apart silently.
+        assert_eq!(
+            scope.classify("https://api.outside.test/x"),
+            EndpointScope::Internal
+        );
+        assert!(!scope.allows_resolved_ip("api.outside.test", "198.51.100.8".parse().unwrap()));
+    }
 }

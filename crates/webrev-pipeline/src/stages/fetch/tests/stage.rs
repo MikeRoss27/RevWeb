@@ -45,9 +45,12 @@ async fn unreachable_seed_is_zero_coverage_error() {
     assert_eq!(emitted, [] as [std::string::String; 0]);
 }
 
-/// BUG-2: failed attempts charge the page budget. The root links to twenty
-/// dead paths; with `max_pages = 4` the crawl must stop after the root
-/// plus three failures instead of regenerating the frontier forever.
+/// BUG-2 + F4: failed attempts charge the literal GET budget, retries
+/// included. The root links to twenty dead paths; with `max_pages = 4`
+/// the wire sees exactly four GETs — the root plus the first dead
+/// path's three attempts — instead of regenerating the frontier
+/// forever (before F4 one slot bought all three attempts, so three
+/// distinct dead paths fit).
 #[tokio::test]
 async fn failed_attempts_consume_the_page_budget() {
     use std::io::Write;
@@ -96,13 +99,16 @@ async fn failed_attempts_consume_the_page_budget() {
         .expect("crawl must stop at the attempt budget");
     result.expect("partial coverage (root fetched) stays Ok");
     assert_eq!(emitted.len(), 1);
-    let mut paths: Vec<String> = rx.try_iter().collect();
-    paths.sort();
-    paths.dedup();
+    let paths: Vec<String> = rx.try_iter().collect();
     assert_eq!(
         paths.len(),
         4,
-        "root + 3 failed attempts = budget 4, got {paths:?}"
+        "exactly max_pages GETs on the wire, got {paths:?}"
+    );
+    assert_eq!(paths[0], "/");
+    assert!(
+        paths[1..].iter().all(|p| p == &paths[1]),
+        "retries of one dead path spend the rest: {paths:?}"
     );
     drop(server);
 }
@@ -142,6 +148,8 @@ async fn cancellation_cuts_retry_after_wait() {
             &scope,
             &super::super::request::FetchAuth::default(),
             &cancel,
+            &super::super::request::GetBudget::new(10),
+            false,
         ),
     )
     .await

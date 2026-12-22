@@ -108,8 +108,14 @@ exit 4 means incomplete coverage (a stage failed, nothing could be
 fetched, or a pass errored) with the partial report still written; exit
 130 means Ctrl-C interrupted the scan (partial report written when
 possible). Precedence is 130 > 4 > 3 (`--fail-on`) > 0. The crawl budget
-(`--max-pages`) counts fetch *attempts*, failures included, so a frontier
-of dead URLs cannot crawl without bound.
+(`--max-pages`) counts literal GETs sent — first attempts, retries,
+redirect hops and source-map fetches, failures included — so a frontier
+of dead URLs cannot crawl without bound and the wire never sees more
+than `--max-pages` requests. Redirect destinations and `sourceMappingURL`
+targets that look state-changing (`/logout`, `/account/delete`, …) are
+refused before any request, under the same policy that refuses such
+crawl links at discovery; the refusal is reported as incomplete
+coverage, never silently followed.
 
 ## In-memory sessions and visible secrets
 

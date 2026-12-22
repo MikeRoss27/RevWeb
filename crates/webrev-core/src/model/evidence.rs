@@ -211,6 +211,7 @@ impl ActiveCoverage {
     #[must_use]
     pub fn complete(&self) -> bool {
         self.requests > 0
+            && self.requests <= self.request_limit
             && !self.cancelled
             && !self.budget_exhausted
             && !self.target_limit_reached
@@ -259,5 +260,32 @@ mod tests {
         let shown = format!("{evidence:?}");
         assert!(!shown.contains(canary), "{shown}");
         assert!(shown.contains("bola") && shown.contains("200"), "{shown}");
+    }
+
+    /// F5: coverage that overshot its own request limit (a counting
+    /// bug upstream, e.g. the old ws-replay double charge) can never
+    /// read as complete, however clean every other counter looks.
+    #[test]
+    fn complete_requires_requests_within_the_limit() {
+        let at_limit = ActiveCoverage {
+            request_limit: 2,
+            requests: 2,
+            responses: 2,
+            ..ActiveCoverage::default()
+        };
+        assert!(at_limit.complete());
+        let overshot = ActiveCoverage {
+            requests: 3,
+            responses: 3,
+            ..at_limit.clone()
+        };
+        assert!(!overshot.complete());
+        let no_limit = ActiveCoverage {
+            request_limit: 0,
+            requests: 1,
+            responses: 1,
+            ..ActiveCoverage::default()
+        };
+        assert!(!no_limit.complete());
     }
 }

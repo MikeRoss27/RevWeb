@@ -26,10 +26,11 @@ use discovery::{
 };
 use futures::stream::{FuturesUnordered, StreamExt};
 use regex::Regex;
-use request::{build_client, fetch_with_retry, FetchAuth};
+use request::{build_client, fetch_with_retry, FetchAuth, GetBudget};
 use scheduler::{Frontier, ResourceHint};
 use sourcemaps::{process_sourcemap, sourcemap_ref};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::broadcast;
 use webrev_core::{Result, WebrevError};
@@ -160,18 +161,23 @@ impl Stage for FetchStage {
         let mut discover_seq: u64 =
             (ctx.mission.seeds.len() + KNOWN_FILES.len() * ctx.mission.seeds.len()) as u64;
         let max_concurrency = ctx.opsec.max_concurrency.max(1);
-        // `processed` counts resources emitted downstream; `budget_used`
-        // counts fetch *attempts* (success or failure) plus source-map
-        // fetches/sources. The budget must charge failures too: a frontier
-        // that keeps regenerating unreachable URLs (pagination into a dead
-        // host, say) would otherwise crawl forever without ever reaching
-        // `max_pages` successes. Retries stay bounded per URL
-        // (`MAX_ATTEMPTS` in request.rs), so total HTTP requests are hard
-        // bounded by a small multiple of `max_pages`.
+        // `processed` counts resources emitted downstream. `budget` is
+        // the literal wire-GET budget (`max_pages`): every request
+        // actually sent — first attempt, retry, redirect hop,
+        // source-map fetch — acquires one unit before sending, and
+        // each recovered source-map source acquires one too, so GETs
+        // on the wire never exceed `max_pages` and emitted items stay
+        // bounded by it. Failures charge the budget exactly like
+        // successes: a frontier that keeps regenerating unreachable
+        // URLs (pagination into a dead host, say) would otherwise
+        // crawl forever without ever reaching `max_pages` successes.
+        // Launches reserve their first GET up front so a launched
+        // fetch is never stillborn; hops/retries draw on what remains.
         let mut processed = 0usize;
-        let mut budget_used = 0usize;
+        let budget = Arc::new(GetBudget::new(max_pages));
         let mut failed = 0usize;
         let mut refused_out_of_scope = 0usize;
+        let mut refused_destructive = 0usize;
         let mut first_error: Option<String> = None;
         // Consecutive rate-limited responses. Halves launch concurrency
         // per strike (up to 3x) and stretches the pacing delay, so a
@@ -210,7 +216,7 @@ impl Stage for FetchStage {
                 }
                 let effective_concurrency = (max_concurrency >> backoff_strikes.min(3)).max(1);
                 if in_flight.len() >= effective_concurrency
-                    || budget_used >= max_pages
+                    || budget.remaining() == 0
                     || batch_slots == 0
                     || Instant::now() < next_batch_at
                 {
@@ -232,8 +238,14 @@ impl Stage for FetchStage {
                     });
                     continue;
                 }
-                // Charged at launch, whatever the outcome (BUG-2).
-                budget_used += 1;
+                // Reserve the first GET at launch, whatever the outcome
+                // (BUG-2). In-flight hops/retries may have drained the
+                // budget since the `remaining` check above; then this
+                // candidate simply never launches (budget spent is the
+                // documented stop, not a coverage error).
+                if !budget.try_acquire() {
+                    break;
+                }
                 batch_slots -= 1;
                 if batch_slots == 0 {
                     let delay = pacing_delay(&ctx.opsec, backoff_strikes);
@@ -246,10 +258,19 @@ impl Stage for FetchStage {
                 let auth = fetch_auth.clone();
                 let scope = ctx.mission.scope.clone();
                 let cancel = ctx.cancel.clone();
+                let budget = Arc::clone(&budget);
                 in_flight.push(async move {
-                    let outcome =
-                        fetch_with_retry(&client, &url, max_body_bytes, &scope, &auth, &cancel)
-                            .await;
+                    let outcome = fetch_with_retry(
+                        &client,
+                        &url,
+                        max_body_bytes,
+                        &scope,
+                        &auth,
+                        &cancel,
+                        &budget,
+                        true,
+                    )
+                    .await;
                     (seq, url, depth, asset_depth, outcome)
                 });
             }
@@ -258,7 +279,7 @@ impl Stage for FetchStage {
                 // Nothing running: either done, budget spent, or waiting
                 // out a pacing interval with frontier work remaining.
                 let pacing_wait = next_batch_at.saturating_duration_since(Instant::now());
-                if budget_used >= max_pages || pacing_wait.is_zero() || frontier.is_empty() {
+                if budget.remaining() == 0 || pacing_wait.is_zero() || frontier.is_empty() {
                     break;
                 }
                 tokio::select! {
@@ -278,7 +299,22 @@ impl Stage for FetchStage {
 
             let mut items: Vec<PipelineItem> = Vec::new();
             match outcome {
-                Ok((content_type, resp_headers, body, bytes, rate_limited)) => {
+                Ok(page) => {
+                    let request::FetchedPage {
+                        content_type,
+                        headers: resp_headers,
+                        body,
+                        bytes,
+                        rate_limited,
+                        refused_destructive_redirect,
+                    } = page;
+                    if let Some(message) = refused_destructive_redirect {
+                        refused_destructive += 1;
+                        let _ = events.send(PipelineEvent::Error {
+                            stage: self.name().to_owned(),
+                            message,
+                        });
+                    }
                     if rate_limited {
                         backoff_strikes = (backoff_strikes + 1).min(5);
                         let _ = events.send(PipelineEvent::Error {
@@ -370,13 +406,14 @@ impl Stage for FetchStage {
 
                     if let Some(map_ref) = smap {
                         // Source-map fetch runs inline on completion;
-                        // in-flight fetches keep going meanwhile.
-                        let (map_items, fetch_attempted) = process_sourcemap(
+                        // in-flight fetches keep going meanwhile. It
+                        // draws on the same literal GET budget.
+                        let map_items = process_sourcemap(
                             &client,
                             &url,
                             &map_ref,
                             &ctx.mission.scope,
-                            max_pages.saturating_sub(budget_used),
+                            &budget,
                             &events,
                             self.name(),
                             max_body_bytes,
@@ -384,7 +421,6 @@ impl Stage for FetchStage {
                             &ctx.cancel,
                         )
                         .await;
-                        budget_used += map_items.len() + fetch_attempted;
                         items.extend(map_items);
                     }
                 }
@@ -445,7 +481,9 @@ impl Stage for FetchStage {
             return Err(WebrevError::Fetch(format!(
                 "no resources fetched: {failed} fetch failure(s), \
                  {refused_out_of_scope} out-of-scope refusal(s), \
-                 budget {budget_used}/{max_pages} attempt(s) used{detail}"
+                 {refused_destructive} destructive-redirect refusal(s), \
+                 budget {}/{max_pages} GET(s) used{detail}",
+                max_pages - budget.remaining()
             )));
         }
         Ok(())
