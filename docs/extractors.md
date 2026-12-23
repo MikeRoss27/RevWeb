@@ -21,6 +21,7 @@ too.
 | `link` | Hyperlink worth noting | `/about` |
 | `script` | Referenced script resource (incl. dynamic `import()` specifiers and bundler-manifest chunk paths) | `/static/app.js` |
 | `config` | Embedded config constant, feature flag, or web-app-manifest setting | `featureFlag = true` |
+| `header_name` | Request header name the code reads (`headers.get('X-…')`, `req.headers[…]`) — feeds header-mining candidates | `X-Internal-User-Id` |
 
 Each finding carries a `Confidence` (`low` / `medium` / `high`) and a
 `Provenance` (source + optional location).
@@ -43,6 +44,7 @@ Listed by descending priority (higher runs first):
 | `routes` | 50 | HTML + JS | SPA routes (`path: "/…"`, `<Route path>`). |
 | `params` | 48 | HTML + JS | Query names, JSON keys, form field names. |
 | `config` | 47 | JS | Embedded config objects/constants whose key reads as a flag or setting (`featureFlag`, `DEBUG_MODE`, `apiVersion`, …) bound to a literal (swc AST). |
+| `header-names` | 47 | HTML + JS | Request header names the code reads (`headers.get('X-…')`, `headers['X-…']`, `req.headers[…]`, `getHeader`/`setHeader`, `X-*` keys in `headers: {…}`) → `header_name` findings (Info), capped 256/file, known response headers filtered. Feeds `--header-mining` candidates; see [wordlists.md](wordlists.md). |
 | `manifest` | 45 | JSON | W3C web app manifests (`start_url`/`scope`/`id`) and build-tool asset manifests (webpack `asset-manifest.json`, Vite `manifest.json`) — surfaces every emitted chunk path, including ones no page links to directly. |
 | `buckets` | 44 | HTML + JS | Exposed cloud storage URLs — AWS S3 (virtual-host, path-style, regional), Google Cloud Storage, Azure Blob → endpoint findings. |
 | `jwt` | 43 | HTML + JS | JWTs (base64url-decoded header/payload, flags `alg:none` and `alg:HS*`), `Bearer` tokens, and token-ish storage assignments → secret findings with plaintext. |

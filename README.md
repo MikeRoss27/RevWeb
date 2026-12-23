@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/MikeRoss27/WebRev/actions/workflows/ci.yml"><img alt="CI workflow" src="https://img.shields.io/badge/ci-workflow-E5653F?style=flat-square&labelColor=211C1C"></a>
+  <a href="https://github.com/MikeRoss27/RevWeb/actions/workflows/ci.yml"><img alt="CI workflow" src="https://img.shields.io/badge/ci-workflow-E5653F?style=flat-square&labelColor=211C1C"></a>
   <img alt="Rust 1.89+" src="https://img.shields.io/badge/rust-1.89%2B-E5653F?style=flat-square&labelColor=211C1C">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-linux%20%C2%B7%20windows%20%C2%B7%20macos-FAF4E8?style=flat-square&labelColor=211C1C">
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-FAF4E8?style=flat-square&labelColor=211C1C">
@@ -33,6 +33,13 @@ locations for triage in the CLI, TUI or structured reports.
 Sessions stay in memory; export JSON, JSONL, CSV, URLs or readable text when
 needed. The default `scan` runs static analysis; `--dynamic` adds browser-driven
 investigation and `--active` adds security probes. The TUI exposes all three modes.
+
+DOM XSS detection is measured on pinned external corpora, verified and
+unverified flows never pooled: on sak3y (124 positives) verified recall is
+102/124 (0.823, precision 0.981), rising to 113/124 (0.911) with the
+separately reported unverified-caller tier; GHSA pre-fix 4/15, pwnfunction
+9/14, npm background 0 flows. Method and remaining gaps:
+[docs/benchmark-methodology.md](docs/benchmark-methodology.md).
 
 > [!WARNING]
 > **Authorized targets only.** The scope is fail-closed. Detected secrets are shown
@@ -116,12 +123,20 @@ investigation and `--active` adds security probes. The TUI exposes all three mod
       Light, capped vulnerability probing over discovered endpoints: missing security headers, cookie flags, credentialed CORS, content-verified sensitive files, open redirects, per-parameter SQL/XSS signals, differential template arithmetic, auth-free (IDOR-lite) access checks, content-verified path traversal/LFI, CRLF, SSRF and prototype-pollution signals, GraphQL introspection, and per-origin subdomain-takeover fingerprinting. Every attempt consumes the shared request budget; reports include proof tiers and actual coverage. Sends abnormal traffic — authorized targets only.
     </td>
   </tr>
+  <tr>
+    <td valign="top" colspan="2">
+      <img src="docs/assets/icons/scope.svg" width="40" height="40" alt=""><br>
+      <b>Header mining</b> (<code>--header-mining</code>, opt-in, active pass only)<br>
+      Hunts request headers the infrastructure trusts (identity, override, debug, cache families). Candidates come from static extraction of header names the target code actually reads first, then an operator list, then an embedded curated core (1,181 headers; params 3,000 and paths 5,000 cores ship as data for later tranches, no probe sends them yet). Differential baseline + negative control, benign canaries only, unitary confirmation, hard budget, 429 stops the origin. Core data is MIT-sourced with attribution — see <a href="docs/wordlists.md">docs/wordlists.md</a> and <a href="THIRD_PARTY_LICENSES.md">THIRD_PARTY_LICENSES.md</a>.
+    </td>
+  </tr>
 </table>
 
 ## Install
 
 The full toolkit is `webrev` plus `webrev-tui`. It provides `scan`, `static`,
-`dynamic`, `active`, `tui` and `report`. Prebuilt binaries need no Rust
+`dynamic`, `active`, `tui`, `report` and the targeted tools `compare`,
+`bola`, `ws-replay` and `completions`. Prebuilt binaries need no Rust
 toolchain.
 
 ### Linux and macOS
@@ -317,6 +332,9 @@ webrev scan --seed https://app.example.com/ --dynamic --active \
 # Light active probing over discovered endpoints (opt-in, abnormal traffic)
 webrev scan --seed https://app.example.com/ --active
 
+# Header mining: trusted-header differential probing (opt-in, active pass)
+webrev scan --seed https://app.example.com/ --active --header-mining
+
 # Interactive TUI (auto-starts static analysis · s / d / a / r / Tab / q)
 webrev tui --seed https://app.example.com/
 ```
@@ -328,6 +346,16 @@ IDOR/XSS/SQLi signals need manual verification. SSTI arithmetic uses two calcula
 results and a payload-free control; OS RCE remains untested. Probe observations
 and incomplete coverage are visible in reports and TUI details. See the
 [research review](docs/active-research.md).
+
+Exit status: `0` clean, `1` runtime error, `2` usage error, `3` `--fail-on` threshold hit,
+`4` incomplete coverage (partial report written), `130` Ctrl-C interrupted
+(partial report); precedence 130 > 4 > 3. Authenticated browser sessions are
+observation-only by default (`--explore` opts in to driven interaction), the
+Chromium sandbox is on by default, credentials bind to the exact seeded
+origin, destructive-looking redirect/source-map targets are refused before
+the GET, and `--max-pages` is a hard literal-GET budget (retries and
+redirect hops included). Reports are `schema_version: 2`, written `0600`
+without following symlinks. Details: [docs/security.md](docs/security.md).
 
 ```sh
 webrev report --format text                    # inspect a saved JSON report
@@ -371,6 +399,11 @@ store. A Cargo workspace keeps the layers honest:
 | `webrev-report` | JSON/JSONL/CSV/URL exports, grouped text triage + counters |
 | `webrev-cli` | The `webrev` binary (clap subcommands) |
 | `webrev-tui` | The `webrev-tui` binary + library (ratatui) |
+| `webrev-passive` | Separate offline edition for explicitly supplied local files (no network client) |
+
+The CLI builds lean with `--no-default-features`; the `tui` and `browser`
+features are on by default and opt-out. MSRV is Rust 1.89 (edition 2021);
+CI gates on a pinned toolchain (1.98.1).
 
 ## Documentation
 
@@ -383,6 +416,9 @@ store. A Cargo workspace keeps the layers honest:
 | <img src="docs/assets/icons/scope.svg" width="24" alt=""> | [docs/security.md](docs/security.md) | Authorization, scope, secret handling, responsible use |
 | <img src="docs/assets/icons/pipe.svg" width="24" alt=""> | [docs/development.md](docs/development.md) | Source organization, size limits, local workflow |
 | <img src="docs/assets/icons/pipe.svg" width="24" alt=""> | [docs/ci.md](docs/ci.md) | CI workflows, the `ci` gate, releases, known gaps |
+| <img src="docs/assets/icons/scope.svg" width="24" alt=""> | [docs/wordlists.md](docs/wordlists.md) | Curated wordlist core, licences/manifest, header mining, tranche status |
+| <img src="docs/assets/icons/extract.svg" width="24" alt=""> | [docs/benchmark-methodology.md](docs/benchmark-methodology.md) | Corpus method, verified/unverified tables, remaining detection gaps |
+| <img src="docs/assets/icons/browser.svg" width="24" alt=""> | [docs/browser-observation.md](docs/browser-observation.md) | Observation-only policy, DOM Invader lite, explore opt-in |
 
 ## Brand
 
@@ -397,12 +433,15 @@ set with [Inter](https://rsms.me/inter/) (OFL) for the wordmark and
 orange `#E5653F`, ink `#211C1C`, cream `#FAF4E8`. Orange is the one signal color,
 used for the mark, the active tab and live state. The terminal banner and the
 TUI empty state are drawn in half-block characters from
-[`crates/webrev-tui/src/brand.rs`](crates/webrev-tui/src/brand.rs), which also
+[`crates/webrev-core/src/brand.rs`](crates/webrev-core/src/brand.rs), which also
 holds the palette.
 
 ## License
 
-MIT. See the individual crate manifests.
+MIT. See the individual crate manifests. Embedded wordlist data is
+MIT-sourced (SecLists, SamLists) with attribution in
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md); no AGPL or
+non-standard-licence list is embedded.
 
 <br>
 
