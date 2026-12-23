@@ -16,7 +16,10 @@ webrev-tui/src/
   ui/                  frame composition, chrome, panels, overlays, theme, tests
   runtime/             terminal/event loop, scan controller, input dispatch
   events.rs            key actions and UI events
-  brand.rs             shared visual identity
+
+webrev-core/src/
+  brand.rs             shared visual identity (palette, banner)
+  color.rs             shared color helpers
 
 webrev-extract/src/extractors/
   endpoints/           HTML/JS, GraphQL, SPA routes, source-map references

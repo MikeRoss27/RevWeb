@@ -17,6 +17,7 @@ workspace.
 | `webrev-report` | JSON report document + summary counters. | serde, serde_json |
 | `webrev-cli` | The `webrev` binary (clap subcommands). | clap, anyhow |
 | `webrev-tui` | The `webrev-tui` binary + library (ratatui). | ratatui, crossterm |
+| `webrev-passive` | Separate offline edition: explicitly supplied local files only, no network client, own version line. | — |
 
 Error handling: libraries return `webrev_core::Result` (thiserror); the two app
 crates use `anyhow`. Clippy runs with `clippy::all` + `clippy::pedantic`; a few

@@ -4,6 +4,29 @@ All notable changes to webrev are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Reliability and
 benchmark history lives in [docs/changelog-reliability.md](docs/changelog-reliability.md).
 
+## [Unreleased]
+
+- DOM XSS detector (PR3): form-value sources, DOM element bindings,
+  JSX-gated component props, param summaries and a separately measured
+  unverified-caller tier. sak3y verified recall 65/124 → 102/124
+  (precision 0.981), 113/124 with the unverified tier never pooled;
+  GHSA pre-fix 1/15 → 4/15. See `docs/benchmark-methodology.md`.
+- Fail-closed hardening: exit 4 on incomplete coverage and 130 on
+  Ctrl-C (partial report), credentials bound to the exact seeded
+  origin, observation-only browser sessions by default when
+  authenticated (`--explore` opt-in), DOM Invader lite, Chromium
+  sandbox by default, report `schema_version: 2` written `0600`,
+  destructive guard on redirect/source-map targets, and `--max-pages`
+  as a hard literal-GET budget (retries and hops included).
+- Wordlists tranche 1: embedded curated core (headers 1,181 /
+  params 3,000 / paths 5,000, MIT-sourced with manifest and
+  attribution in `THIRD_PARTY_LICENSES.md`), static header-name
+  extraction, and opt-in `--header-mining` differential probing.
+  Params/paths data ships ready; no probe sends it yet.
+- Dependencies: swc_core 86, wasmparser 0.264, grouped minor/patch
+  and GitHub Actions updates. CLI `tui`/`browser` features are
+  opt-out (`--no-default-features` builds lean).
+
 ## [0.2.2] - 2026-12-09
 
 - Added standalone `install.sh` and `install.ps1` release assets with a
