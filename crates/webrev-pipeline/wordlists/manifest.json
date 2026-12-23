@@ -1,0 +1,102 @@
+{
+  "generated": "2026-12-22",
+  "generator": "scripts/build_wordlist_core.py",
+  "policy": "MIT/Apache sources only with attribution; Param Miner, Arjun and Kiterunner material is never embedded (opt-in local files only); SecLists Param-Miner-derived files are excluded for the same reason.",
+  "sources": {
+    "headers-seclists.txt": {
+      "repo": "danielmiessler/SecLists",
+      "path": "Miscellaneous/Web/http-request-headers/http-request-headers-fields-large.txt",
+      "commit": "3075205c4515",
+      "blob": "44db548cbc531489c472ce738b9725470bc29e45",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2018 Daniel Miessler",
+      "note": "HTTP request header fields, credited to Ian Gallagher (@craSH) in SecLists CONTRIBUTORS.md"
+    },
+    "common.txt": {
+      "repo": "danielmiessler/SecLists",
+      "path": "Discovery/Web-Content/common.txt",
+      "commit": "3075205c4515",
+      "blob": "15bb1c17533b4c0cf0100abe4fa1789093f4e724",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2018 Daniel Miessler",
+      "note": "common web content paths"
+    },
+    "raft-dirs.txt": {
+      "repo": "danielmiessler/SecLists",
+      "path": "Discovery/Web-Content/raft-medium-directories-lowercase.txt",
+      "commit": "3075205c4515",
+      "blob": "f5095ac9f2d0fd8b25513fa1c8650a16acf6f954",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2018 Daniel Miessler",
+      "note": "raft medium directories, frequency ordered; only the head is used"
+    },
+    "sam-params.txt": {
+      "repo": "the-xentropy/samlists",
+      "path": "sam-cc-parameters-lowercase-all.txt",
+      "commit": "fa161cbe9184",
+      "blob": "af72b7e92af4f98b611ce469d46430d33667e077",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2021 Sam Anttila ( https://twitter.com/SamuelAnttila )",
+      "note": "CommonCrawl parameter names by frequency (data 2020-2021); only the head is used"
+    }
+  },
+  "maison": "Hand-curated entries in the generator script; no third-party corpus copied.",
+  "outputs": [
+    {
+      "file": "headers.txt",
+      "entries": 1181,
+      "bytes": 37975,
+      "sha256": "726b01aa7383752fb793134389edecf57b3cce0b7f103bbf3432c7c7c27b8a8f",
+      "provenance": {
+        "maison": 53,
+        "seclists": 1128
+      },
+      "families": {
+        "cache": 34,
+        "debug": 49,
+        "generic": 797,
+        "identity": 130,
+        "override": 171
+      }
+    },
+    {
+      "file": "params.txt",
+      "entries": 3000,
+      "bytes": 75315,
+      "sha256": "5abe98565a7269b2cd55f7157159838839221169c2dcc208e370ff330e425060",
+      "provenance": {
+        "maison": 103,
+        "samlists": 2897
+      },
+      "families": {
+        "debug": 24,
+        "file": 86,
+        "generic": 2702,
+        "identity": 53,
+        "money": 28,
+        "redirect": 107
+      }
+    },
+    {
+      "file": "paths.txt",
+      "entries": 5000,
+      "bytes": 158432,
+      "sha256": "160f49e693b4366857918516715d27991097d67f06777ccdbf9bdf648db6741c",
+      "provenance": {
+        "maison": 83,
+        "seclists-common": 4681,
+        "seclists-raft": 236
+      },
+      "families": {
+        "admin": 171,
+        "api": 30,
+        "auth": 100,
+        "config": 68,
+        "debug": 14,
+        "docs": 14,
+        "generic": 4568,
+        "health": 35
+      }
+    }
+  ]
+}

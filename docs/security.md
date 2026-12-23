@@ -241,6 +241,21 @@ Probe behavior:
   `EvidenceVerdict::TimingCorrelated`, never `Confirmed`: timing is a side
   channel, not a deterministic proof, unlike expression evaluation's two
   independent arithmetic results.
+- **Header mining is opt-in and canary-only.** `--header-mining`
+  (off by default, authenticated sessions included) sends one GET per
+  candidate header name — statically extracted names first, then an
+  operator wordlist, then the embedded curated core — with a benign
+  canary value, against a repeated baseline, with unit confirmation
+  before any finding. Standard, hop-by-hop, negotiation and
+  credential-shaped headers are never mined with a fake credential
+  (maison identity names excepted, identifier canary), candidate names colliding
+  with mission auth headers are skipped, mission auth still rides
+  only to seeded origins, every probe counts against the shared
+  active budget, and a 429 stops mining that origin. Findings are
+  differential `Signal` evidence, not proof of trust. Embedded
+  wordlists are MIT-sourced with attribution
+  (`THIRD_PARTY_LICENSES.md`); Param Miner / Arjun / Kiterunner
+  material is never embedded. See [`wordlists.md`](wordlists.md).
 - **IDOR-lite only runs on an authenticated mission** — it compares "with the
   mission's auth headers" against "with none of those headers," which is only meaningful once
   auth material is actually configured.

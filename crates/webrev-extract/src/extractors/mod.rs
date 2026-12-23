@@ -10,7 +10,7 @@ pub use endpoints::{
 };
 pub(crate) use metadata::NuxtExtractor;
 pub use metadata::{
-    BucketExtractor, ConfigExtractor, CspExtractor, DomSinkExtractor, ManifestExtractor,
-    ParamExtractor, TechExtractor, WasmExtractor,
+    BucketExtractor, ConfigExtractor, CspExtractor, DomSinkExtractor, HeaderNameExtractor,
+    ManifestExtractor, ParamExtractor, TechExtractor, WasmExtractor,
 };
 pub use secrets::{JwtExtractor, SecretExtractor};

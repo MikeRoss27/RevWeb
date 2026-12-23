@@ -3,9 +3,10 @@
 
 use crate::extractors::{
     inline_scripts, BucketExtractor, ConfigExtractor, CspExtractor, DomSinkExtractor,
-    GhostEndpointExtractor, GraphQlExtractor, HtmlExtractor, JsAstExtractor, JsRegexExtractor,
-    JwtExtractor, ManifestExtractor, NextJsExtractor, NuxtExtractor, ParamExtractor,
-    SecretExtractor, SourceMapExtractor, SpaRouteExtractor, TechExtractor, WasmExtractor,
+    GhostEndpointExtractor, GraphQlExtractor, HeaderNameExtractor, HtmlExtractor, JsAstExtractor,
+    JsRegexExtractor, JwtExtractor, ManifestExtractor, NextJsExtractor, NuxtExtractor,
+    ParamExtractor, SecretExtractor, SourceMapExtractor, SpaRouteExtractor, TechExtractor,
+    WasmExtractor,
 };
 use crate::timing::ExtractorTimings;
 use crate::traits::{ContentKind, ExtractInput, Extractor};
@@ -47,6 +48,7 @@ impl ExtractorRegistry {
         reg.register(Box::new(NextJsExtractor::new()));
         reg.register(Box::new(NuxtExtractor));
         reg.register(Box::new(ParamExtractor::new()));
+        reg.register(Box::new(HeaderNameExtractor::new()));
         reg.register(Box::new(ConfigExtractor::new()));
         reg.register(Box::new(ManifestExtractor::new()));
         reg.register(Box::new(BucketExtractor::new()));

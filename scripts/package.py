@@ -39,7 +39,7 @@ def main():
             dest.chmod(0o755)
         documentation = [p.relative_to(ROOT) for p in sorted((ROOT / 'docs').rglob('*'))
                          if p.suffix in ('.md', '.svg')]
-        for relative in ['scripts/install.ps1', 'scripts/install.sh', 'README.md', 'LICENSE', *documentation]:
+        for relative in ['scripts/install.ps1', 'scripts/install.sh', 'README.md', 'LICENSE', 'THIRD_PARTY_LICENSES.md', *documentation]:
             destination = bundle / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, destination)

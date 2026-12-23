@@ -122,6 +122,22 @@ pub struct ActiveLimits {
     /// exception, gated so it is never run without explicit consent
     /// (`--allow-timing-probes`).
     pub allow_timing_probes: bool,
+    /// Opt-in, off by default: differential header mining against the
+    /// embedded curated wordlist core plus statically extracted header
+    /// names (`--header-mining`). Sends one benign-canary GET per
+    /// candidate inside the shared `max_requests` budget; never on by
+    /// default, including on authenticated sessions.
+    #[serde(default)]
+    pub header_mining: bool,
+    /// Candidate cap for one header-mining origin (statically extracted
+    /// names first, then the curated core in priority order). The
+    /// shared `max_requests` budget still applies on top.
+    #[serde(default = "default_header_mining_max_candidates")]
+    pub header_mining_max_candidates: usize,
+}
+
+fn default_header_mining_max_candidates() -> usize {
+    128
 }
 
 impl Default for ActiveLimits {
@@ -131,6 +147,8 @@ impl Default for ActiveLimits {
             max_body_bytes: 512 * 1024,
             max_parameters: 4,
             allow_timing_probes: false,
+            header_mining: false,
+            header_mining_max_candidates: default_header_mining_max_candidates(),
         }
     }
 }

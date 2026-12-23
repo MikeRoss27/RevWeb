@@ -32,6 +32,9 @@ pub enum FindingKind {
     Technology,
     /// A request parameter / JSON body key / form field name (fuzz wordlist).
     Parameter,
+    /// An HTTP header name the target code reads or sets (wordlist mining
+    /// candidate, extracted statically; never a weakness by itself).
+    HeaderName,
     /// An embedded configuration constant, feature flag, or app-manifest
     /// setting (e.g. a `baseURL`/`apiVersion` property, a `DEBUG` flag, a web
     /// app manifest's `start_url`).
@@ -91,6 +94,7 @@ impl Serialize for FindingKind {
             Self::GraphQl => "GraphQl",
             Self::Technology => "Technology",
             Self::Parameter => "Parameter",
+            Self::HeaderName => "HeaderName",
             Self::Config => "Config",
             Self::WebSocketFrame => "WebSocketFrame",
             Self::WebSocketReplay => "WebSocketReplay",
@@ -118,6 +122,7 @@ impl<'de> Deserialize<'de> for FindingKind {
             "GraphQl" => Self::GraphQl,
             "Technology" => Self::Technology,
             "Parameter" => Self::Parameter,
+            "HeaderName" => Self::HeaderName,
             "Config" => Self::Config,
             "WebSocketFrame" => Self::WebSocketFrame,
             "WebSocketReplay" => Self::WebSocketReplay,
@@ -147,6 +152,7 @@ impl FindingKind {
             Self::GraphQl => "graphql",
             Self::Technology => "technology",
             Self::Parameter => "parameter",
+            Self::HeaderName => "header_name",
             Self::Config => "config",
             Self::WebSocketFrame => "ws_frame",
             Self::WebSocketReplay => "ws_replay",

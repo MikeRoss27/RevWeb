@@ -2,9 +2,9 @@
 //! `dynamic`, `active`, `tui`), re-exported from the parent module.
 
 use super::{
-    parse_delay_ms, parse_duration_secs, parse_limit, parse_max_active_requests,
-    parse_max_body_bytes, parse_max_concurrency, parse_max_depth, parse_max_pages,
-    CrawlerStrategyArg, Format, SeveritySel,
+    parse_delay_ms, parse_duration_secs, parse_header_mining_candidates, parse_limit,
+    parse_max_active_requests, parse_max_body_bytes, parse_max_concurrency, parse_max_depth,
+    parse_max_pages, CrawlerStrategyArg, Format, SeveritySel,
 };
 use clap::Args;
 use std::path::PathBuf;
@@ -128,6 +128,28 @@ pub struct ScanArgs {
     /// `docs/security.md`, "Probe behavior"). Authorized targets only.
     #[arg(help_heading = "Budgets & pacing", long)]
     pub allow_timing_probes: bool,
+    /// Opt-in: differential header mining during the active pass.
+    /// Tests header names extracted statically from the target, then
+    /// the embedded curated core, one benign-canary GET per candidate
+    /// inside --max-active-requests. Off by default; authorized
+    /// targets only. See docs/wordlists.md.
+    #[arg(help_heading = "Budgets & pacing", long)]
+    pub header_mining: bool,
+    /// Candidate cap per mined origin (static names first). The
+    /// shared --max-active-requests budget still applies on top.
+    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 128, value_parser = parse_header_mining_candidates)]
+    pub header_mining_max_candidates: usize,
+    /// Operator-supplied local header wordlist (one name per line),
+    /// tested after statically extracted names and before the
+    /// embedded core. Implies --header-mining. Lists whose licence
+    /// forbids redistribution (Param Miner, Arjun) belong here,
+    /// never in the binary.
+    #[arg(
+        help_heading = "Budgets & pacing",
+        long = "wordlist-headers-file",
+        value_name = "PATH"
+    )]
+    pub wordlist_headers_file: Option<PathBuf>,
     /// Maximum link-following depth from the seeds (0 = seeds only).
     #[arg(help_heading = "Budgets & pacing", long, default_value_t = 2, value_parser = parse_max_depth)]
     pub max_depth: usize,

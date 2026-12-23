@@ -1,5 +1,6 @@
 //! One scope gate, request budget, cancellation and body bound for every probe.
 mod excerpt;
+mod methods;
 #[cfg(test)]
 mod tests;
 
@@ -16,8 +17,10 @@ use std::sync::{
 use std::time::Instant;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
+#[cfg(test)]
+use webrev_core::AuthConfig;
 use webrev_core::{
-    auth_origin_allows, ActiveCoverage, AuthConfig, OpsecConfig, ResponseObservation, Result, Scope,
+    auth_origin_allows, ActiveCoverage, OpsecConfig, ResponseObservation, Result, Scope,
 };
 
 pub(super) struct ProbeClient<'a> {
@@ -291,58 +294,7 @@ impl<'a> ProbeClient<'a> {
             .then(|| self.opsec.auth.effective_headers())
     }
 
-    /// No redirects, retries, cookie jar or ambient credentials. `auth=false`
-    /// omits every mission header; URL query material is still part of the URL.
-    pub async fn get(&self, url: &str, auth: bool, origin: Option<&str>) -> Option<ProbeResponse> {
-        let headers = self.mission_headers(url, auth);
-        self.with_retry(url, headers.as_deref(), origin, None, None)
-            .await
-    }
-
-    /// Send a bounded GET under an explicitly supplied account (BOLA: the
-    /// account material exists to replay captured requests to their captured
-    /// origins, gated by the explicit scope the CLI authorized). The same
-    /// scope, DNS pinning, request budget and redirect policy apply.
-    pub async fn get_as(&self, url: &str, account: &AuthConfig) -> Option<ProbeResponse> {
-        let headers = account.effective_headers();
-        self.with_retry(url, Some(&headers), None, None, None).await
-    }
-
-    /// Send a single fixed, literal JSON POST body — the sole POST exception
-    /// in an otherwise GET-only probe client (see `docs/security.md`, "Probe
-    /// behavior"). `body` is typed `&'static str` on purpose: only a
-    /// compile-time constant can be passed, never a runtime value built from
-    /// a response or URL, so this can never become an arbitrary-body POST.
-    /// Its only caller sends the standard, read-only GraphQL introspection
-    /// query.
-    pub async fn post_literal(
-        &self,
-        url: &str,
-        auth: bool,
-        body: &'static str,
-    ) -> Option<ProbeResponse> {
-        let headers = self.mission_headers(url, auth);
-        self.with_retry(url, headers.as_deref(), None, Some(body), None)
-            .await
-    }
-
-    /// Like [`Self::post_literal`], with a fixed `Accept` header added. The
-    /// MCP Streamable HTTP transport requires `Accept: application/json,
-    /// text/event-stream` and many servers answer 406 without it; `accept`
-    /// is `&'static str` for the same reason `body` is — only a compile-time
-    /// constant can ever be sent, never a runtime-built header value.
-    pub async fn post_literal_with_accept(
-        &self,
-        url: &str,
-        auth: bool,
-        body: &'static str,
-        accept: &'static str,
-    ) -> Option<ProbeResponse> {
-        let headers = self.mission_headers(url, auth);
-        self.with_retry(url, headers.as_deref(), None, Some(body), Some(accept))
-            .await
-    }
-
+    #[allow(clippy::too_many_arguments)] // internal transport plumbing, one gate
     async fn with_retry(
         &self,
         url: &str,
@@ -350,6 +302,7 @@ impl<'a> ProbeClient<'a> {
         origin: Option<&str>,
         post_body: Option<&'static str>,
         accept: Option<&'static str>,
+        extra_header: Option<(&str, &str)>,
     ) -> Option<ProbeResponse> {
         // Retry only on *this* check's transport failure: under
         // parallelism another check's error must not trigger our retry.
@@ -357,7 +310,7 @@ impl<'a> ProbeClient<'a> {
             .current_check_errors()
             .unwrap_or_else(|| self.coverage().transport_errors);
         let response = self
-            .send_once(url, headers, origin, post_body, accept)
+            .send_once(url, headers, origin, post_body, accept, extra_header)
             .await;
         let failures_now = self
             .current_check_errors()
@@ -367,7 +320,7 @@ impl<'a> ProbeClient<'a> {
         // HTTP-client retries remain disabled. Failures stay in coverage.
         if response.is_none() && failures_now > failures && !self.stopped() {
             return self
-                .send_once(url, headers, origin, post_body, accept)
+                .send_once(url, headers, origin, post_body, accept, extra_header)
                 .await;
         }
         response
@@ -375,6 +328,7 @@ impl<'a> ProbeClient<'a> {
 
     /// Build the GET/POST request (method chosen by `post_body`), with the
     /// rotated User-Agent, auth headers and spoofed `Origin` applied.
+    #[allow(clippy::too_many_arguments)] // internal transport plumbing, one gate
     fn build_request(
         &self,
         url: &str,
@@ -383,6 +337,7 @@ impl<'a> ProbeClient<'a> {
         origin: Option<&str>,
         post_body: Option<&'static str>,
         accept: Option<&'static str>,
+        extra_header: Option<(&str, &str)>,
     ) -> Option<reqwest::RequestBuilder> {
         let mut request = match post_body {
             Some(body) => self
@@ -410,9 +365,26 @@ impl<'a> ProbeClient<'a> {
         if let Some(accept) = accept {
             request = request.header(reqwest::header::ACCEPT, accept);
         }
+        if let Some((name, value)) = extra_header {
+            // Inserted (not appended) last, so the candidate value
+            // is the only one on the wire for that name; the mining
+            // check also skips auth names outright. Mining traffic
+            // asks shared caches not to store the response.
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()).ok()?,
+                reqwest::header::HeaderValue::from_str(value).ok()?,
+            );
+            headers.insert(
+                reqwest::header::CACHE_CONTROL,
+                reqwest::header::HeaderValue::from_static("no-cache"),
+            );
+            request = request.headers(headers);
+        }
         Some(request)
     }
 
+    #[allow(clippy::too_many_arguments)] // internal transport plumbing, one gate
     async fn send_once(
         &self,
         url: &str,
@@ -420,6 +392,7 @@ impl<'a> ProbeClient<'a> {
         origin: Option<&str>,
         post_body: Option<&'static str>,
         accept: Option<&'static str>,
+        extra_header: Option<(&str, &str)>,
     ) -> Option<ProbeResponse> {
         let parsed = reqwest::Url::parse(url).ok()?;
         if !matches!(parsed.scheme(), "http" | "https")
@@ -468,7 +441,15 @@ impl<'a> ProbeClient<'a> {
             () = tokio::time::sleep_until(start_at.into()) => {}
         }
         let method: &'static str = if post_body.is_some() { "POST" } else { "GET" };
-        let request = self.build_request(url, reservation, headers, origin, post_body, accept)?;
+        let request = self.build_request(
+            url,
+            reservation,
+            headers,
+            origin,
+            post_body,
+            accept,
+            extra_header,
+        )?;
         self.update(|c| c.requests += 1);
         self.bump(|stats| stats.sent += 1);
         let response = tokio::select! {

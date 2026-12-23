@@ -399,6 +399,7 @@ impl Finding {
             | FindingKind::WebSocketFrame
             | FindingKind::WebSocketReplay => Severity::Low,
             FindingKind::Parameter
+            | FindingKind::HeaderName
             | FindingKind::Link
             | FindingKind::Script
             | FindingKind::Technology
