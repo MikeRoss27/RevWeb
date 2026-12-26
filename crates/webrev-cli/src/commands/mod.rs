@@ -312,6 +312,8 @@ fn build_mission(args: &ScanArgs) -> anyhow::Result<(Mission, OpsecConfig)> {
             allow_timing_probes: args.allow_timing_probes,
             header_mining: args.header_mining || args.wordlist_headers_file.is_some(),
             header_mining_max_candidates: args.header_mining_max_candidates,
+            param_mining: args.param_mining || args.wordlist_params_file.is_some(),
+            param_mining_max_candidates: args.param_mining_max_candidates,
             ..webrev_core::ActiveLimits::default()
         },
         crawler_strategy: args.crawler_strategy.into(),
@@ -507,15 +509,18 @@ fn validate_scope_host(host: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Header-mining flags only mean something in an active pass;
-/// anywhere else they are a usage error, never silently ignored.
-pub(super) fn reject_header_mining_flags(
+/// Mining flags only mean something in an active pass; anywhere
+/// else they are a usage error, never silently ignored.
+pub(super) fn reject_mining_flags(
     args: &crate::cli::ScanArgs,
     context: &str,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
-        !args.header_mining && args.wordlist_headers_file.is_none(),
-        "--header-mining/--wordlist-headers-file need an active pass ({context});          use `webrev scan --active --header-mining` or `webrev active --header-mining`"
+        !args.header_mining
+            && args.wordlist_headers_file.is_none()
+            && !args.param_mining
+            && args.wordlist_params_file.is_none(),
+        "--header-mining/--param-mining and their wordlist files need an active pass ({context}); use `webrev scan --active --param-mining` or `webrev active --param-mining`"
     );
     Ok(())
 }
@@ -547,7 +552,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             }
             #[cfg(feature = "tui")]
             {
-                reject_header_mining_flags(&args, "the TUI active pass has no wordlist input")?;
+                reject_mining_flags(&args, "the TUI active pass has no wordlist input")?;
                 if args.observation_only {
                     return Err(usage(
                     "--observation-only is supported by dynamic and scan --dynamic; TUI browser exploration does not support this policy",

@@ -61,7 +61,7 @@ bounded_parser!(parse_max_concurrency, usize, 1, 256);
 bounded_parser!(parse_limit, usize, 0, 100_000);
 bounded_parser!(parse_bola_max_requests, usize, 4, 100_000);
 bounded_parser!(parse_ws_max_requests, usize, 1, 10_000);
-bounded_parser!(parse_header_mining_candidates, usize, 1, 5_000);
+bounded_parser!(parse_mining_candidates, usize, 1, 5_000);
 
 /// Worked examples, shown at the bottom of `webrev --help`.
 const EXAMPLES: &str = "\

@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 /// unboxed future that large bloats every caller's future (clippy
 /// `large_futures` on the pinned CI toolchain).
 #[must_use]
+#[allow(clippy::double_must_use)] // newer clippy: Pin<Box<dyn Future>> is already must_use
 pub fn run_dynamic_with_report<'a>(
     pool: &'a BrowserPool,
     profile: &'a BrowserProfile,

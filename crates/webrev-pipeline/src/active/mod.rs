@@ -12,7 +12,9 @@ mod header_mining;
 mod headers;
 mod injection;
 mod mcp;
+mod mining;
 mod origin;
+mod param_mining;
 mod pollution;
 mod ssrf;
 mod takeover;
@@ -24,7 +26,7 @@ mod urls;
 mod ws_replay;
 pub use bola::{bola_candidates, run_bola_scan, BolaCandidate};
 pub(crate) use destructive::destructive_keyword;
-pub use header_mining::HeaderMiningInput;
+pub use mining::{HeaderMiningInput, MiningInput, MiningInputs, ParamMiningInput};
 pub use targets::active_targets;
 pub use ws_replay::{
     run_ws_replay_scan, ws_frame_candidates, WsDirection, WsFrameCandidate, WsMutation,
@@ -40,7 +42,6 @@ use crlf::check_crlf;
 use expression::check_expressions;
 use futures::stream::{FuturesUnordered, StreamExt};
 use graphql::{check_graphql_introspection, is_graphql_endpoint};
-use header_mining::{check_header_mining, mining_origin_cap, mining_url_for, MiningPlan};
 use injection::{check_open_redirect, check_param_fuzz, redirect_parameter};
 use mcp::{check_mcp_tool_exposure, is_mcp_endpoint};
 use origin::{check_cors, check_origin};
@@ -74,22 +75,23 @@ pub async fn run_active_scan(
         scope,
         session,
         endpoints,
-        &HeaderMiningInput::default(),
+        &MiningInputs::default(),
         cancel,
     )
     .await
 }
 
 /// Like [`run_active_scan`], with statically extracted / operator
-/// wordlist header names for the opt-in header-mining check
-/// (`opsec.active.header_mining`, off by default).
+/// wordlist names for the opt-in header- and parameter-mining
+/// checks (`opsec.active.header_mining` / `param_mining`, both off
+/// by default).
 #[allow(clippy::too_many_lines)] // orchestration: origins/endpoints/checks wiring
 pub async fn run_active_scan_mining(
     opsec: &OpsecConfig,
     scope: &Scope,
     session: SessionId,
     endpoints: &[Endpoint],
-    mining: &HeaderMiningInput,
+    mining: &MiningInputs,
     cancel: CancellationToken,
 ) -> Result<Vec<Finding>> {
     if opsec.egress.proxy.is_none() && !opsec.egress.allow_direct {
@@ -206,50 +208,11 @@ pub async fn run_active_scan_mining(
         })
         .await,
     );
-    // Header mining runs last, sequentially per origin, under a
-    // reserved sub-budget (half the shared request budget from
-    // here) so it can neither starve the classic checks nor make
-    // slot allocation timing-dependent.
-    if opsec.active.header_mining {
-        if origins.len() > mining_origin_cap() {
-            client.update(|c| c.target_limit_reached = true);
-        }
-        let ceiling = client
-            .coverage()
-            .requests
-            .saturating_add(opsec.active.max_requests / 2);
-        let auth_names: BTreeSet<String> = opsec
-            .auth
-            .effective_headers()
-            .iter()
-            .map(|(name, _)| name.to_ascii_lowercase())
-            .collect();
-        for origin in origins.iter().take(mining_origin_cap()) {
-            let Some(url) = mining_url_for(&eligible, origin) else {
-                client.not_selected("header_mining");
-                continue;
-            };
-            let found = client
-                .recorded(
-                    "header_mining",
-                    check_header_mining(
-                        &client,
-                        &MiningPlan {
-                            url: &url,
-                            origin,
-                            cap: opsec.active.header_mining_max_candidates,
-                            request_ceiling: ceiling,
-                        },
-                        mining,
-                        &auth_names,
-                        session,
-                    ),
-                    std::vec::Vec::len,
-                )
-                .await;
-            findings.extend(found);
-        }
-    }
+    // Mining runs last, sequentially per origin, under a shared
+    // reserved sub-budget (see `mining::run_mining_checks`).
+    findings.extend(
+        mining::run_mining_checks(&client, opsec, &eligible, &origins, mining, session).await,
+    );
     for check in [
         "origin",
         "api_cors",
@@ -266,6 +229,7 @@ pub async fn run_active_scan_mining(
         "timing_injection",
         "mcp_tool_exposure",
         "header_mining",
+        "param_mining",
     ] {
         if !client.coverage().checks.contains_key(check) {
             client.not_selected(check);

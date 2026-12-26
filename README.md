@@ -126,8 +126,8 @@ separately reported unverified-caller tier; GHSA pre-fix 4/15, pwnfunction
   <tr>
     <td valign="top" colspan="2">
       <img src="docs/assets/icons/scope.svg" width="40" height="40" alt=""><br>
-      <b>Header mining</b> (<code>--header-mining</code>, opt-in, active pass only)<br>
-      Hunts request headers the infrastructure trusts (identity, override, debug, cache families). Candidates come from static extraction of header names the target code actually reads first, then an operator list, then an embedded curated core (1,181 headers; params 3,000 and paths 5,000 cores ship as data for later tranches, no probe sends them yet). Differential baseline + negative control, benign canaries only, unitary confirmation, hard budget, 429 stops the origin. Core data is MIT-sourced with attribution — see <a href="docs/wordlists.md">docs/wordlists.md</a> and <a href="THIRD_PARTY_LICENSES.md">THIRD_PARTY_LICENSES.md</a>.
+      <b>Header &amp; parameter mining</b> (<code>--header-mining</code> / <code>--param-mining</code>, opt-in, active pass only)<br>
+      Hunts request headers the infrastructure trusts (identity, override, debug, cache families) and hidden parameters it honours (debug, identity, redirect, file families). Candidates come from static extraction of names the target code actually reads first, then an operator list, then an embedded curated core (1,181 headers, 3,000 params; the 5,000-path core ships as data for tranche 3, no probe sends it yet). Credential/destructive parameter names are never sent. Differential baseline + negative control, benign canaries only, unitary confirmation, hard budget, 429 stops the origin. Core data is MIT-sourced with attribution — see <a href="docs/wordlists.md">docs/wordlists.md</a> and <a href="THIRD_PARTY_LICENSES.md">THIRD_PARTY_LICENSES.md</a>.
     </td>
   </tr>
 </table>
@@ -334,6 +334,9 @@ webrev scan --seed https://app.example.com/ --active
 
 # Header mining: trusted-header differential probing (opt-in, active pass)
 webrev scan --seed https://app.example.com/ --active --header-mining
+
+# Parameter mining: hidden-parameter differential probing (opt-in)
+webrev scan --seed https://app.example.com/ --active --param-mining
 
 # Interactive TUI (auto-starts static analysis · s / d / a / r / Tab / q)
 webrev tui --seed https://app.example.com/

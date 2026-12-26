@@ -13,7 +13,7 @@ use webrev_pipeline::StageContext;
 use webrev_storage::{InMemoryStorage, Storage};
 
 pub async fn run(args: ScanArgs) -> anyhow::Result<()> {
-    super::reject_header_mining_flags(&args, "static scan has no active pass")?;
+    super::reject_mining_flags(&args, "static scan has no active pass")?;
     let (mission, opsec) = build_mission(&args)?;
     let storage: Arc<dyn Storage> = Arc::new(InMemoryStorage::new());
     storage.create_session(&mission)?;

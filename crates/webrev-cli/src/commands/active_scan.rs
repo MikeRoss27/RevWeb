@@ -12,7 +12,7 @@ use crate::progress::{note, Progress};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use webrev_core::{Endpoint, Finding, FindingKind, Method, Mission, OpsecConfig, Source};
-use webrev_pipeline::{run_active_scan_mining, HeaderMiningInput};
+use webrev_pipeline::{run_active_scan_mining, MiningInput, MiningInputs};
 use webrev_storage::{InMemoryStorage, Storage};
 
 pub async fn run(args: ScanArgs) -> anyhow::Result<()> {
@@ -46,17 +46,42 @@ pub async fn run(args: ScanArgs) -> anyhow::Result<()> {
     scan_outcome(&report, args.fail_on, incomplete, interrupted)
 }
 
-/// Header-mining candidates: names extracted statically from the
-/// target (`HeaderName` findings) first, then the operator's local
-/// wordlist file when given. A missing/unreadable file is a hard
-/// error before any probe is sent.
-pub(super) fn mining_input(
-    args: &ScanArgs,
+/// Mining candidates for both checks: names extracted statically
+/// from the target (`HeaderName` / `Parameter` findings) first,
+/// then the operator's local wordlist files when given. A
+/// missing/unreadable file is a hard error before any probe.
+pub(super) fn mining_input(args: &ScanArgs, captured: &[Finding]) -> anyhow::Result<MiningInputs> {
+    Ok(MiningInputs {
+        headers: MiningInput {
+            static_names: static_names(captured, &FindingKind::HeaderName, header_rank),
+            user_names: user_wordlist(
+                args.wordlist_headers_file.as_deref(),
+                "headers",
+                webrev_pipeline::wordlists::is_header_token,
+            )?,
+        },
+        params: MiningInput {
+            static_names: static_names(captured, &FindingKind::Parameter, param_rank),
+            user_names: user_wordlist(
+                args.wordlist_params_file.as_deref(),
+                "params",
+                webrev_pipeline::wordlists::is_param_token,
+            )?,
+        },
+    })
+}
+
+/// Statically extracted names of one kind, attributed to the origin
+/// whose code named them, impact families first so bundle noise
+/// cannot fill the candidate cap before identity/debug names.
+fn static_names(
     captured: &[Finding],
-) -> anyhow::Result<HeaderMiningInput> {
-    let mut static_names: Vec<(Option<String>, String)> = captured
+    kind: &FindingKind,
+    rank: fn(&str) -> u8,
+) -> Vec<(Option<String>, String)> {
+    let mut names: Vec<(Option<String>, String)> = captured
         .iter()
-        .filter(|f| f.kind == FindingKind::HeaderName)
+        .filter(|f| &f.kind == kind)
         .map(|f| {
             let origin = f
                 .provenance
@@ -67,55 +92,71 @@ pub(super) fn mining_input(
             (origin, f.value.clone())
         })
         .collect();
-    // Impact families first so response-header noise extracted from
-    // bundles cannot fill the candidate cap before identity names.
-    let rank = |name: &str| {
-        webrev_pipeline::wordlists::headers()
-            .iter()
-            .find(|e| e.name.eq_ignore_ascii_case(name))
-            .map_or(4, |e| match e.family {
-                "identity" => 0,
-                "debug" => 1,
-                "override" => 2,
-                "cache" => 3,
-                _ => 4,
-            })
+    // Cached: rank is a linear core scan, called once per name.
+    names.sort_by_cached_key(|(_, name)| rank(name));
+    names
+}
+
+fn header_rank(name: &str) -> u8 {
+    webrev_pipeline::wordlists::headers()
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case(name))
+        .map_or(4, |e| match e.family {
+            "identity" => 0,
+            "debug" => 1,
+            "override" => 2,
+            "cache" => 3,
+            _ => 4,
+        })
+}
+
+fn param_rank(name: &str) -> u8 {
+    // Unknown target-specific names outrank known-generic core
+    // names: they are exactly the hidden parameters mining exists
+    // to test, while `page`/`q` reacting is expected behaviour.
+    webrev_pipeline::wordlists::params()
+        .iter()
+        .find(|e| e.name == name)
+        .map_or(3, |e| match e.family {
+            "debug" => 0,
+            "identity" => 1,
+            "redirect" | "file" => 2,
+            "money" => 4,
+            _ => 5,
+        })
+}
+
+fn user_wordlist(
+    path: Option<&std::path::Path>,
+    label: &str,
+    validate: fn(&str) -> bool,
+) -> anyhow::Result<Vec<String>> {
+    let Some(path) = path else {
+        return Ok(Vec::new());
     };
-    static_names.sort_by_key(|(_, name)| rank(name));
-    let user_names = match &args.wordlist_headers_file {
-        Some(path) => {
-            let meta = std::fs::metadata(path).map_err(|e| {
-                anyhow::anyhow!("reading wordlist headers file {}: {e}", path.display())
-            })?;
-            anyhow::ensure!(
-                meta.len() <= 4 * 1024 * 1024,
-                "wordlist headers file {} is over 4 MiB",
-                path.display()
-            );
-            let text = std::fs::read_to_string(path).map_err(|e| {
-                anyhow::anyhow!("reading wordlist headers file {}: {e}", path.display())
-            })?;
-            let names = webrev_pipeline::wordlists::parse_user_wordlist(&text, true);
-            anyhow::ensure!(
-                !names.is_empty(),
-                "wordlist headers file {} contains no valid header names",
-                path.display()
-            );
-            names
-        }
-        None => Vec::new(),
-    };
-    Ok(HeaderMiningInput {
-        static_names,
-        user_names,
-    })
+    let meta = std::fs::metadata(path)
+        .map_err(|e| anyhow::anyhow!("reading wordlist {label} file {}: {e}", path.display()))?;
+    anyhow::ensure!(
+        meta.len() <= 4 * 1024 * 1024,
+        "wordlist {label} file {} is over 4 MiB",
+        path.display()
+    );
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| anyhow::anyhow!("reading wordlist {label} file {}: {e}", path.display()))?;
+    let names = webrev_pipeline::wordlists::parse_user_wordlist(&text, validate);
+    anyhow::ensure!(
+        !names.is_empty(),
+        "wordlist {label} file {} contains no valid names",
+        path.display()
+    );
+    Ok(names)
 }
 
 pub(super) async fn run_pass(
     opsec: &OpsecConfig,
     mission: &Mission,
     endpoints: &[Endpoint],
-    mining: &HeaderMiningInput,
+    mining: &MiningInputs,
     cancel: CancellationToken,
 ) -> anyhow::Result<Vec<Finding>> {
     let progress = Progress::start("active");

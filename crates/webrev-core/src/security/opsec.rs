@@ -134,6 +134,19 @@ pub struct ActiveLimits {
     /// shared `max_requests` budget still applies on top.
     #[serde(default = "default_header_mining_max_candidates")]
     pub header_mining_max_candidates: usize,
+    /// Opt-in, off by default: differential parameter mining
+    /// against the embedded curated wordlist core plus statically
+    /// extracted parameter names (`--param-mining`). Sends one
+    /// benign-canary GET per candidate inside the shared
+    /// `max_requests` budget; never on by default, including on
+    /// authenticated sessions.
+    #[serde(default)]
+    pub param_mining: bool,
+    /// Candidate cap for one param-mining origin (statically
+    /// extracted names first, then the curated core in priority
+    /// order). The shared `max_requests` budget still applies.
+    #[serde(default = "default_header_mining_max_candidates")]
+    pub param_mining_max_candidates: usize,
 }
 
 fn default_header_mining_max_candidates() -> usize {
@@ -149,6 +162,8 @@ impl Default for ActiveLimits {
             allow_timing_probes: false,
             header_mining: false,
             header_mining_max_candidates: default_header_mining_max_candidates(),
+            param_mining: false,
+            param_mining_max_candidates: default_header_mining_max_candidates(),
         }
     }
 }

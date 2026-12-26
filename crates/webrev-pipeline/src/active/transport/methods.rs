@@ -14,21 +14,24 @@ impl ProbeClient<'_> {
             .await
     }
 
-    /// GET with one extra candidate header (header mining). The name
-    /// and value are validated here as a second gate: an invalid
-    /// token or a value with control characters is refused before
-    /// any request, and mission auth still rides only to seeded
-    /// origins. The caller filters standard/dangerous names.
+    /// GET with one extra header (mining candidate, or the
+    /// `Cache-Control: no-cache` every mining request carries).
+    /// The name and value are validated here as a second gate: an
+    /// invalid token or a value with control characters is refused
+    /// before any request, recorded inconclusive under `check`, and
+    /// mission auth still rides only to seeded origins. The caller
+    /// filters standard/dangerous names.
     pub async fn get_with_header(
         &self,
         url: &str,
         auth: bool,
         name: &str,
         value: &str,
+        check: &'static str,
     ) -> Option<ProbeResponse> {
         if !crate::wordlists::is_header_token(name) || value.bytes().any(|b| b < 0x20 || b == 0x7f)
         {
-            self.inconclusive("header_mining");
+            self.inconclusive(check);
             return None;
         }
         let headers = self.mission_headers(url, auth);

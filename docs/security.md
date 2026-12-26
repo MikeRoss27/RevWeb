@@ -256,6 +256,24 @@ Probe behavior:
   wordlists are MIT-sourced with attribution
   (`THIRD_PARTY_LICENSES.md`); Param Miner / Arjun / Kiterunner
   material is never embedded. See [`wordlists.md`](wordlists.md).
+- **Parameter mining is opt-in and canary-only.** `--param-mining`
+  (off by default, authenticated sessions included) sends one GET
+  per candidate parameter name — statically extracted names first,
+  then an operator wordlist, then the embedded curated core —
+  appended to the safest URL's query string without overwriting
+  existing parameters, with a benign canary value (`1` for
+  switches, an identifier otherwise; never a URL, path, amount or
+  payload), against a repeated baseline with a negative control
+  and unit confirmation. Credential-shaped, destructive and
+  action-dispatch names (`password`, `token`, `csrf`, `delete`,
+  `action`, `logout`, `pay`, …) are never mined from any source,
+  with no maison allowlist; the destructive-URL guard re-checks
+  every resulting URL. Query placement only — no body is sent.
+  Mission auth rides only to seeded origins, every probe counts
+  against the shared active budget (mining sub-budget shared with
+  header mining), a 429 stops the origin, and findings are
+  differential `Signal` evidence, not proof of impact. See
+  [`wordlists.md`](wordlists.md).
 - **IDOR-lite only runs on an authenticated mission** — it compares "with the
   mission's auth headers" against "with none of those headers," which is only meaningful once
   auth material is actually configured.

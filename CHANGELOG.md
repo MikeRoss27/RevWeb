@@ -22,7 +22,13 @@ benchmark history lives in [docs/changelog-reliability.md](docs/changelog-reliab
   params 3,000 / paths 5,000, MIT-sourced with manifest and
   attribution in `THIRD_PARTY_LICENSES.md`), static header-name
   extraction, and opt-in `--header-mining` differential probing.
-  Params/paths data ships ready; no probe sends it yet.
+- Wordlists tranche 2: static parameter-name extraction (names the
+  code reads — `URLSearchParams`/`searchParams.get|has`,
+  `location.search`, `req.query`/`req.body`, form fields, JSON
+  keys) and opt-in `--param-mining` differential probing on the
+  shared mining engine (unitary candidates, negative control,
+  unit confirmation, credential/destructive names never sent).
+  Paths data ships ready for tranche 3; no probe sends it yet.
 - Dependencies: swc_core 86, wasmparser 0.264, grouped minor/patch
   and GitHub Actions updates. CLI `tui`/`browser` features are
   opt-out (`--no-default-features` builds lean).

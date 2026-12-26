@@ -11,7 +11,7 @@ too.
 | Kind | Meaning | Typical `value` |
 | --- | --- | --- |
 | `endpoint` | Reachable API / network endpoint | `GET /api/users` |
-| `parameter` | Query name, JSON key, or form field (fuzz wordlist) | `userId` |
+| `parameter` | Parameter name the code reads or sends (query, JSON key, form field) — feeds param-mining candidates | `userId` |
 | `route` | Client-side SPA router path | `/users/:id` |
 | `graphql` | Named GraphQL operation | `query CurrentUser` |
 | `secret` | Credential with plaintext and a deduplication fingerprint | `plaintext: AKIA…`, `value: fp:1a2b3c…` |
@@ -42,7 +42,7 @@ Listed by descending priority (higher runs first):
 | `nextjs` | 51 | HTML + JS | Next.js page paths and build ID from embedded data and build manifests. |
 | `nuxt` | 51 | JSON | Build ID and concrete prerendered paths from a Nuxt application manifest at `…/builds/meta/<id>.json`. |
 | `routes` | 50 | HTML + JS | SPA routes (`path: "/…"`, `<Route path>`). |
-| `params` | 48 | HTML + JS | Query names, JSON keys, form field names. |
+| `params` | 48 | HTML + JS | Parameter names the code reads first (`URLSearchParams`/`searchParams.get\|has`, `location.search` parsing, `req.query`/`req.body` access + destructuring, `formData.get`), then query names, JSON keys, HTML form field names → `parameter` findings (Info), validated, deduped case-sensitively, capped 256/file. Feeds `--param-mining` candidates; see [wordlists.md](wordlists.md). |
 | `config` | 47 | JS | Embedded config objects/constants whose key reads as a flag or setting (`featureFlag`, `DEBUG_MODE`, `apiVersion`, …) bound to a literal (swc AST). |
 | `header-names` | 47 | HTML + JS | Request header names the code reads (`headers.get('X-…')`, `headers['X-…']`, `req.headers[…]`, `getHeader`/`setHeader`, `X-*` keys in `headers: {…}`) → `header_name` findings (Info), capped 256/file, known response headers filtered. Feeds `--header-mining` candidates; see [wordlists.md](wordlists.md). |
 | `manifest` | 45 | JSON | W3C web app manifests (`start_url`/`scope`/`id`) and build-tool asset manifests (webpack `asset-manifest.json`, Vite `manifest.json`) — surfaces every emitted chunk path, including ones no page links to directly. |
