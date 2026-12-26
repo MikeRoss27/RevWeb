@@ -2,9 +2,9 @@
 //! `dynamic`, `active`, `tui`), re-exported from the parent module.
 
 use super::{
-    parse_delay_ms, parse_duration_secs, parse_header_mining_candidates, parse_limit,
-    parse_max_active_requests, parse_max_body_bytes, parse_max_concurrency, parse_max_depth,
-    parse_max_pages, CrawlerStrategyArg, Format, SeveritySel,
+    parse_delay_ms, parse_duration_secs, parse_limit, parse_max_active_requests,
+    parse_max_body_bytes, parse_max_concurrency, parse_max_depth, parse_max_pages,
+    parse_mining_candidates, CrawlerStrategyArg, Format, SeveritySel,
 };
 use clap::Args;
 use std::path::PathBuf;
@@ -137,7 +137,7 @@ pub struct ScanArgs {
     pub header_mining: bool,
     /// Candidate cap per mined origin (static names first). The
     /// shared --max-active-requests budget still applies on top.
-    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 128, value_parser = parse_header_mining_candidates)]
+    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 128, value_parser = parse_mining_candidates)]
     pub header_mining_max_candidates: usize,
     /// Operator-supplied local header wordlist (one name per line),
     /// tested after statically extracted names and before the
@@ -150,6 +150,28 @@ pub struct ScanArgs {
         value_name = "PATH"
     )]
     pub wordlist_headers_file: Option<PathBuf>,
+    /// Opt-in: differential parameter mining during the active
+    /// pass. Tests parameter names extracted statically from the
+    /// target, then the embedded curated core, one benign-canary
+    /// GET per candidate inside --max-active-requests. Off by
+    /// default; authorized targets only. See docs/wordlists.md.
+    #[arg(help_heading = "Budgets & pacing", long)]
+    pub param_mining: bool,
+    /// Candidate cap per mined origin (static names first). The
+    /// shared --max-active-requests budget still applies on top.
+    #[arg(help_heading = "Budgets & pacing", long, default_value_t = 128, value_parser = parse_mining_candidates)]
+    pub param_mining_max_candidates: usize,
+    /// Operator-supplied local parameter wordlist (one name per
+    /// line), tested after statically extracted names and before
+    /// the embedded core. Implies --param-mining. Lists whose
+    /// licence forbids redistribution (Param Miner, Arjun) belong
+    /// here, never in the binary.
+    #[arg(
+        help_heading = "Budgets & pacing",
+        long = "wordlist-params-file",
+        value_name = "PATH"
+    )]
+    pub wordlist_params_file: Option<PathBuf>,
     /// Maximum link-following depth from the seeds (0 = seeds only).
     #[arg(help_heading = "Budgets & pacing", long, default_value_t = 2, value_parser = parse_max_depth)]
     pub max_depth: usize,

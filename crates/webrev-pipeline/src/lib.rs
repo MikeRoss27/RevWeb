@@ -27,7 +27,7 @@ pub mod wordlists;
 
 pub use active::{
     active_targets, bola_candidates, run_active_scan, run_active_scan_mining, run_bola_scan,
-    BolaCandidate, HeaderMiningInput,
+    BolaCandidate, HeaderMiningInput, MiningInput, MiningInputs, ParamMiningInput,
 };
 pub use active::{
     run_ws_replay_scan, ws_frame_candidates, WsDirection, WsFrameCandidate, WsMutation,

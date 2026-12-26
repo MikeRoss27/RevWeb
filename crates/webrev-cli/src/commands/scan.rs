@@ -15,7 +15,7 @@ use webrev_storage::{InMemoryStorage, Storage};
 
 pub async fn run(args: ScanAllArgs) -> anyhow::Result<()> {
     if !args.active {
-        super::reject_header_mining_flags(&args.scan, "scan without --active")?;
+        super::reject_mining_flags(&args.scan, "scan without --active")?;
     }
     let fail_on = args.scan.fail_on;
     let (report, incomplete, interrupted) = run_scan(args).await?;

@@ -72,12 +72,15 @@ pub fn manifest_json() -> &'static str {
 }
 
 /// Parse an operator-supplied local wordlist (one name per line,
-/// `#` comments and blank lines ignored). Names are validated as
-/// header tokens when `header_tokens` is set; anything else is
-/// dropped, never sent. Capped so a stray huge file cannot turn
-/// into an unbounded probe list — the request budget still applies.
+/// `#` comments and blank lines ignored). Names must pass
+/// `validate` ([`is_header_token`] or [`is_param_token`]); anything
+/// else is dropped, never sent. Capped so a stray huge file cannot
+/// turn into an unbounded probe list — the request budget still
+/// applies. Deduplication is exact here; the mining candidate
+/// builder applies its own case rule (headers fold case, parameter
+/// names do not).
 #[must_use]
-pub fn parse_user_wordlist(text: &str, header_tokens: bool) -> Vec<String> {
+pub fn parse_user_wordlist(text: &str, validate: fn(&str) -> bool) -> Vec<String> {
     const MAX_USER_ENTRIES: usize = 10_000;
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
@@ -96,10 +99,10 @@ pub fn parse_user_wordlist(text: &str, header_tokens: bool) -> Vec<String> {
         if name.is_empty() || name.starts_with('#') || name.len() > 128 {
             continue;
         }
-        if header_tokens && !is_header_token(name) {
+        if !validate(name) {
             continue;
         }
-        if seen.insert(name.to_ascii_lowercase()) {
+        if seen.insert(name.to_owned()) {
             out.push(name.to_owned());
         }
     }
@@ -132,6 +135,27 @@ pub fn is_header_token(name: &str) -> bool {
                         | b'~'
                 )
         })
+}
+
+/// Parameter-name token check, shared by the user-wordlist loader
+/// and the param-mining candidate filter. Deliberately narrower
+/// than what a query string can carry: a letter/underscore start,
+/// then alphanumerics and `_-.[]` (array-style `filter[name]`
+/// included), at most 64 bytes. Anything else (`$where`, `a b`,
+/// `a&b`, a leading digit) is dropped, never sent.
+#[must_use]
+pub fn is_param_token(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'[' | b']'))
+        && !name.contains("..")
+        && !name.ends_with(['-', '.', '['])
 }
 
 #[cfg(test)]
@@ -199,9 +223,26 @@ mod tests {
     #[test]
     fn user_wordlist_is_validated_and_deduped() {
         let parsed = parse_user_wordlist(
-            "# comment\nX-Custom-One\nx-custom-one\nBad Header\nX-Two: value\n\n",
-            true,
+            "# comment\nX-Custom-One\nX-Custom-One\nBad Header\nX-Two: value\n\n",
+            is_header_token,
         );
         assert_eq!(parsed, ["X-Custom-One", "X-Two"]);
+        // Parameter names are case-sensitive: both spellings survive
+        // the loader; the candidate builder decides.
+        let parsed = parse_user_wordlist(
+            "isAdmin\nisadmin\n$where\na b\nfilter[name]\n",
+            is_param_token,
+        );
+        assert_eq!(parsed, ["isAdmin", "isadmin", "filter[name]"]);
+    }
+
+    #[test]
+    fn param_tokens_are_narrow() {
+        for ok in ["debug", "isAdmin", "_method", "filter[name]", "a.b", "q"] {
+            assert!(is_param_token(ok), "{ok}");
+        }
+        for bad in ["", "1abc", "$where", "a b", "a&b", "a=b", "a..b", "a-", "é"] {
+            assert!(!is_param_token(bad), "{bad}");
+        }
     }
 }

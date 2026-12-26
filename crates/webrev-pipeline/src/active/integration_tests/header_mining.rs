@@ -85,7 +85,7 @@ async fn mining_detects_trusted_headers_on_vulnerable_twin() {
 async fn mining_zero_false_positives_on_healthy_twin() {
     let fixture = healthy_twin();
     let findings = scan(&fixture, &["/"], &mining_config(400, 60)).await;
-    assert!(mining_findings(&findings).is_empty());
+    assert_eq!(mining_findings(&findings).len(), 0);
     let coverage = coverage(&findings);
     let check = &coverage.checks["header_mining"];
     assert_eq!(check.executed, 1);
@@ -122,7 +122,7 @@ async fn mining_stops_on_429() {
     // other active checks share the fixture, so allow their traffic
     // but mining itself must not run its 200 candidates.
     assert!(hits < 120, "hits {hits}: mining did not stop on 429");
-    assert!(mining_findings(&findings).is_empty());
+    assert_eq!(mining_findings(&findings).len(), 0);
     let check = &coverage(&findings).checks["header_mining"];
     assert!(check.inconclusive >= 1, "{check:?}");
 }
@@ -131,7 +131,7 @@ async fn mining_stops_on_429() {
 async fn mining_off_by_default_sends_no_candidate_headers() {
     let fixture = vulnerable_twin();
     let findings = scan(&fixture, &["/"], &config()).await;
-    assert!(mining_findings(&findings).is_empty());
+    assert_eq!(mining_findings(&findings).len(), 0);
     let requests = fixture.requests.lock().unwrap();
     assert!(
         requests
@@ -157,7 +157,7 @@ async fn mining_negative_control_blocks_header_echo_false_positives() {
         Reply::json(format!("{{\"headers\":{:?}}}", names.join(",")))
     });
     let findings = scan(&fixture, &["/"], &mining_config(400, 60)).await;
-    assert!(mining_findings(&findings).is_empty());
+    assert_eq!(mining_findings(&findings).len(), 0);
     let check = &coverage(&findings).checks["header_mining"];
     assert!(check.inconclusive >= 1, "{check:?}");
 }
@@ -166,7 +166,7 @@ async fn mining_negative_control_blocks_header_echo_false_positives() {
 async fn mining_truncated_candidate_list_is_inconclusive_not_negative() {
     let fixture = healthy_twin();
     let findings = scan(&fixture, &["/"], &mining_config(400, 5)).await;
-    assert!(mining_findings(&findings).is_empty());
+    assert_eq!(mining_findings(&findings).len(), 0);
     let check = &coverage(&findings).checks["header_mining"];
     assert!(check.inconclusive >= 1, "{check:?}");
     assert_eq!(check.negative, 0, "{check:?}");

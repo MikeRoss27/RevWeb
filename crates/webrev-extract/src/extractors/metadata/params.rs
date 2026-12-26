@@ -1,14 +1,30 @@
 // crates/webrev-extract/src/extractors/metadata/params.rs
-//! Extracts a parameter wordlist: URL query names, HTML form field names, and
-//! JSON/object body keys. Useful as fuzzing input for the discovered endpoints.
+//! Extracts a parameter wordlist: names the target code *reads*
+//! (`URLSearchParams`/`searchParams.get|has`, `location.search`
+//! parsing, `req.query`/`req.body` access and destructuring,
+//! `formData.get`), URL query names, HTML form field names, and
+//! JSON/object body keys it sends. Read names come first: they are
+//! the opt-in param-mining candidates tested before any generic
+//! list (see `docs/wordlists.md`). Patterns stay narrow (a named
+//! receiver, never a bare `.get(…)`) so ordinary strings and `Map`
+//! lookups do not become candidates. Names are validated, deduped
+//! case-sensitively (parameter names are), and capped per file.
+//! `FindingKind::Parameter` already carries exactly this meaning at
+//! `Info` severity, so no new kind was added for tranche 2.
 
 use crate::traits::{ContentKind, ExtractInput, Extractor};
 use regex::Regex;
 use std::collections::BTreeSet;
 use webrev_core::{Confidence, Finding, FindingKind, Provenance, Source};
 
+/// Per-file candidate cap: a bundle naming hundreds of parameters
+/// is a framework, not a target-specific signal.
+const MAX_PARAM_NAMES: usize = 256;
+
 /// Parameter-name extractor.
 pub struct ParamExtractor {
+    read: Regex,
+    destructure: Regex,
     query: Regex,
     network_url: Regex,
     html_url: Regex,
@@ -25,6 +41,20 @@ impl ParamExtractor {
     pub fn new() -> Self {
         let compile = |p: &str| Regex::new(p).expect("constant param pattern must compile");
         Self {
+            // Names the code reads: searchParams.get('debug'),
+            // useSearchParams().has('preview'),
+            // new URLSearchParams(location.search).get('trace'),
+            // params.get('page'), formData.get('email'),
+            // req.query.debug, req.body['isAdmin'].
+            read: compile(
+                r#"(?:\b(?:useSearchParams|searchParams|urlSearchParams|queryParams|params|formData)\s*(?:\(\s*\))?|\bURLSearchParams\s*\([^)]{0,200}\))\s*\.\s*(?:get|has|getAll)\s*\(\s*["'`]([A-Za-z_][A-Za-z0-9_\-.\[\]]{0,63})["'`]|\b(?:req|request)\s*\.\s*(?:query|body)\s*(?:\.\s*([A-Za-z_$][A-Za-z0-9_$]{0,63})|\[\s*["'`]([A-Za-z_][A-Za-z0-9_\-.\[\]]{0,63})["'`]\s*\])"#,
+            ),
+            // const { debug, tenant: t } = req.query;
+            // const { isAdmin } = await request.json();
+            // const { preview } = await searchParams;
+            destructure: compile(
+                r"\{([^{}]{1,400})\}\s*=\s*(?:await\s+)?(?:(?:req|request)\s*\.\s*(?:query|body)\b|(?:req|request)\s*\.\s*json\s*\(\s*\)|searchParams\b)",
+            ),
             // `?a=1&b[0]=2` → a, b[0]
             query: compile(r"[?&]([A-Za-z_][A-Za-z0-9_\-\[\].]{0,60})="),
             // This unanchored search needs only the `http` suffix; matching
@@ -50,16 +80,51 @@ impl ParamExtractor {
         }
     }
 
+    fn push(name: &str, seen: &mut BTreeSet<String>, out: &mut Vec<String>) {
+        if out.len() < MAX_PARAM_NAMES && plausible(name) && seen.insert(name.to_owned()) {
+            out.push(name.to_owned());
+        }
+    }
+
     fn collect(re: &Regex, body: &str, seen: &mut BTreeSet<String>, out: &mut Vec<String>) {
         for cap in re.captures_iter(body) {
-            if let Some(name) = cap.get(1) {
-                let name = name.as_str().to_owned();
-                if seen.insert(name.clone()) {
-                    out.push(name);
-                }
+            // First participating group: the read pattern has one
+            // alternative per shape.
+            if let Some(name) = cap.iter().skip(1).flatten().next() {
+                Self::push(name.as_str(), seen, out);
             }
         }
     }
+
+    fn collect_destructured(&self, body: &str, seen: &mut BTreeSet<String>, out: &mut Vec<String>) {
+        for cap in self.destructure.captures_iter(body) {
+            for part in cap[1].split(',') {
+                // `debug`, `tenant: t`, `'x-custom': x`, `page = 1`;
+                // `...rest` and computed keys are not names.
+                let key = part.split([':', '=']).next().unwrap_or("").trim();
+                let key = key.trim_matches(['"', '\'', '`']);
+                Self::push(key, seen, out);
+            }
+        }
+    }
+}
+
+/// A plausible parameter name: token-shaped, at most 64 bytes, no
+/// `..`, no trailing separator. Credential/destructive-shaped
+/// names are kept here (extraction is observation); the mining
+/// check refuses to send them.
+fn plausible(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'$')
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'[' | b']' | b'$')
+        })
+        && !name.contains("..")
+        && !name.ends_with(['-', '.', '['])
 }
 
 impl Default for ParamExtractor {
@@ -85,6 +150,11 @@ impl Extractor for ParamExtractor {
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut names: Vec<String> = Vec::new();
 
+        // Read names first, so the per-file cap cannot evict the
+        // names this target actually honours in favour of names it
+        // merely sends.
+        Self::collect(&self.read, &input.body, &mut seen, &mut names);
+        self.collect_destructured(&input.body, &mut seen, &mut names);
         if let Some(url) = &input.url {
             Self::collect(&self.query, url, &mut seen, &mut names);
         }
@@ -234,5 +304,79 @@ mod tests {
             .map(|finding| finding.value)
             .collect();
         assert_eq!(names, ["q"]);
+    }
+
+    fn names(body: &str) -> Vec<String> {
+        let input = ExtractInput::new(SessionId::new(), None, ContentKind::JavaScript, body);
+        ParamExtractor::new()
+            .extract(&input)
+            .into_iter()
+            .map(|f| f.value)
+            .collect()
+    }
+
+    #[test]
+    fn extracts_names_the_code_reads() {
+        let found = names(
+            "const sp = new URLSearchParams(location.search); \
+             if (sp.has('x')) {} \
+             const a = new URLSearchParams(window.location.search).get('trace'); \
+             const b = searchParams.get(\"debug\"); \
+             const c = useSearchParams().get('preview'); \
+             const d = params.get('page'); \
+             const e = formData.get('email'); \
+             const f = req.query.tenant_id; \
+             const g = req.body['isAdmin']; \
+             const { role, org: o } = req.query; \
+             const { is_admin } = await request.json(); \
+             const { beta } = await searchParams;",
+        );
+        // `sp.has('x')` is a renamed receiver: deliberately missed
+        // rather than matching every `.has(` in the bundle.
+        assert_eq!(
+            found,
+            [
+                "trace",
+                "debug",
+                "preview",
+                "page",
+                "email",
+                "tenant_id",
+                "isAdmin",
+                "role",
+                "org",
+                "is_admin",
+                "beta"
+            ]
+        );
+    }
+
+    #[test]
+    fn read_patterns_ignore_plain_strings_and_maps() {
+        let found = names(
+            "const label = 'debug'; const m = new Map(); m.get('debug'); \
+             cache.has('preview'); const o = { debug: 1 };",
+        );
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn form_fields_are_validated_and_capped() {
+        let mut html = String::from("<form><input name=\"ok_name\"><input name=\"a b\">");
+        for i in 0..400 {
+            html.push_str("<input name=\"field");
+            html.push_str(&i.to_string());
+            html.push_str("\">");
+        }
+        html.push_str("</form>");
+        let input = ExtractInput::new(SessionId::new(), None, ContentKind::Html, &html);
+        let found: Vec<_> = ParamExtractor::new()
+            .extract(&input)
+            .into_iter()
+            .map(|f| f.value)
+            .collect();
+        assert_eq!(found.len(), MAX_PARAM_NAMES);
+        assert_eq!(found[0], "ok_name");
+        assert!(!found.contains(&"a b".to_owned()));
     }
 }

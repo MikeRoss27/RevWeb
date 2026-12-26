@@ -4,6 +4,7 @@ mod fixture;
 mod header_mining;
 mod limits;
 mod mcp;
+mod param_mining;
 mod proofs;
 mod recon;
 mod safety;

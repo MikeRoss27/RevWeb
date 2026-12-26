@@ -36,6 +36,8 @@ impl GetBudget {
     /// Take one unit if any remains. Fail-closed: `false` means the
     /// caller must not send.
     pub(super) fn try_acquire(&self) -> bool {
+        // `try_update` is stable only since 1.95; MSRV is 1.89.
+        #[allow(deprecated)]
         self.remaining
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok()
